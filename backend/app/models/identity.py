@@ -107,6 +107,7 @@ class SessionRecord(Base):
     __tablename__ = "sessions"
     __table_args__ = (
         CheckConstraint("length(btrim(token_hash)) > 0", name="token_hash_not_blank"),
+        CheckConstraint("length(btrim(csrf_token_hash)) > 0", name="csrf_token_hash_not_blank"),
         Index("ix_sessions_user_id", "user_id"),
     )
 
@@ -117,6 +118,7 @@ class SessionRecord(Base):
         nullable=False,
     )
     token_hash: Mapped[str] = mapped_column(String(128), nullable=False, unique=True)
+    csrf_token_hash: Mapped[str] = mapped_column(String(128), nullable=False)
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     created_at: Mapped[created_at_col]
 

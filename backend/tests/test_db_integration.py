@@ -98,6 +98,74 @@ def test_migration_downgrade_and_reupgrade_is_reversible(
         assert len(tables) == 4
 
 
+def test_migration_0003_invalidates_pre_csrf_sessions_and_enforces_constraints(
+    migrated_test_db: DatabaseSettings,
+    migration_engine: Engine,
+) -> None:
+    cfg = build_alembic_config(migrated_test_db)
+    command.downgrade(cfg, "0002_non_blank_credential_hashes")
+
+    user_id = uuid.uuid4()
+    session_id = uuid.uuid4()
+    expires_at = datetime.now(UTC) + timedelta(hours=1)
+
+    with migration_engine.begin() as conn:
+        conn.execute(
+            text(
+                "INSERT INTO users (id, email, password_hash) VALUES (:id, :email, :password_hash)"
+            ),
+            {"id": user_id, "email": "pre0003@example.com", "password_hash": "hash"},
+        )
+        conn.execute(
+            text(
+                "INSERT INTO sessions (id, user_id, token_hash, expires_at) "
+                "VALUES (:id, :user_id, :token_hash, :expires_at)"
+            ),
+            {
+                "id": session_id,
+                "user_id": user_id,
+                "token_hash": "legacy-pre-csrf-token-hash",
+                "expires_at": expires_at,
+            },
+        )
+
+    command.upgrade(cfg, "0003_session_csrf_token_hash")
+
+    with migration_engine.connect() as conn:
+        assert conn.execute(text("SELECT COUNT(*) FROM sessions")).scalar_one() == 0
+
+    for bad_csrf in (None, "", "   "):
+        with pytest.raises(IntegrityError):
+            with migration_engine.begin() as conn:
+                conn.execute(
+                    text(
+                        "INSERT INTO sessions "
+                        "(id, user_id, token_hash, csrf_token_hash, expires_at) "
+                        "VALUES (:id, :user_id, :token_hash, :csrf_token_hash, :expires_at)"
+                    ),
+                    {
+                        "id": uuid.uuid4(),
+                        "user_id": user_id,
+                        "token_hash": f"token-hash-{uuid.uuid4()}",
+                        "csrf_token_hash": bad_csrf,
+                        "expires_at": expires_at,
+                    },
+                )
+
+    command.downgrade(cfg, "0002_non_blank_credential_hashes")
+    with migration_engine.connect() as conn:
+        col = conn.execute(
+            text(
+                "SELECT column_name FROM information_schema.columns "
+                "WHERE table_schema = 'public' AND table_name = 'sessions' "
+                "AND column_name = 'csrf_token_hash'"
+            )
+        ).fetchone()
+        assert col is None
+
+    command.upgrade(cfg, "head")
+
+
 def test_case_insensitive_email_uniqueness_and_constraints(
     runtime_session_factory: sessionmaker[Session],
 ) -> None:
@@ -154,6 +222,7 @@ def test_session_token_hash_uniqueness(
             SessionRecord(
                 user_id=user.id,
                 token_hash="sha256-unique-hash-1",
+                csrf_token_hash="sha256-csrf-hash-1",
                 expires_at=expires_at,
             )
         )
@@ -165,6 +234,7 @@ def test_session_token_hash_uniqueness(
                 SessionRecord(
                     user_id=user_id,
                     token_hash="sha256-unique-hash-1",
+                    csrf_token_hash="sha256-csrf-hash-2",
                     expires_at=expires_at,
                 )
             )
@@ -175,6 +245,7 @@ def test_session_token_hash_uniqueness(
                 SessionRecord(
                     user_id=user_id,
                     token_hash="",
+                    csrf_token_hash="sha256-csrf-hash-3",
                     expires_at=expires_at,
                 )
             )
@@ -185,6 +256,7 @@ def test_session_token_hash_uniqueness(
                 SessionRecord(
                     user_id=user_id,
                     token_hash="   ",
+                    csrf_token_hash="sha256-csrf-hash-4",
                     expires_at=expires_at,
                 )
             )

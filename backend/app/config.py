@@ -195,3 +195,43 @@ class DatabaseSettings:
             explicit_migration_url=source.get("MIGRATION_DATABASE_URL") or None,
             sql_echo=_parse_bool(source.get("DB_ECHO"), default=False),
         )
+
+
+@dataclass(frozen=True)
+class AuthSettings:
+    """Centralized cookie, CSRF, and session lifetime configuration."""
+
+    environment: str = "development"
+    session_cookie_name: str = "billbridge_session"
+    csrf_cookie_name: str = "billbridge_csrf"
+    csrf_header_name: str = "X-CSRF-Token"
+    cookie_path: str = "/"
+    cookie_samesite: str = "lax"
+    cookie_secure: bool = False
+    session_ttl_seconds: int = 86400
+
+    def __post_init__(self) -> None:
+        if self.session_ttl_seconds <= 0:
+            raise ValueError("SESSION_TTL_SECONDS must be a positive integer.")
+        if self.environment == "production" and not self.cookie_secure:
+            raise ValueError("AUTH_COOKIE_SECURE must be true in production.")
+
+    @classmethod
+    def from_env(cls, env: Mapping[str, str] | None = None) -> AuthSettings:
+        """Load AuthSettings from environment variables (defaults to os.environ)."""
+        source = os.environ if env is None else env
+        environment = source.get("APP_ENV", "development").strip().lower()
+        default_secure = environment == "production"
+        cookie_secure = _parse_bool(source.get("AUTH_COOKIE_SECURE"), default=default_secure)
+
+        raw_ttl = source.get("SESSION_TTL_SECONDS", "86400")
+        try:
+            ttl_seconds = int(raw_ttl)
+        except ValueError as exc:
+            raise ValueError(f"SESSION_TTL_SECONDS must be an integer, got {raw_ttl!r}.") from exc
+
+        return cls(
+            environment=environment,
+            cookie_secure=cookie_secure,
+            session_ttl_seconds=ttl_seconds,
+        )

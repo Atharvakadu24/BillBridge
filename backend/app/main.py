@@ -6,13 +6,16 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 
 from app.auth.router import router as auth_router
-from app.config import DatabaseSettings
+from app.config import AuthSettings, DatabaseSettings
 from app.db.session import create_db_engine, create_session_factory
 
 
 @asynccontextmanager
 async def lifespan(application: FastAPI) -> AsyncIterator[None]:
     """Manage runtime database engine lifecycle without connecting at import time."""
+    if getattr(application.state, "auth_settings", None) is None:
+        application.state.auth_settings = AuthSettings.from_env()
+
     if getattr(application.state, "session_factory", None) is not None:
         yield
         return

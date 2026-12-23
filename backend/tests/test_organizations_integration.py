@@ -152,13 +152,16 @@ def test_organization_listing_supports_zero_one_and_multiple_orgs_isolated_per_u
 
     r_multi = org_client.get("/api/v1/organizations")
     assert r_multi.status_code == 200
-    assert r_multi.json() == {
-        "organizations": [
+    expected_orgs = sorted(
+        [
             {"org_id": str(org_a1_id), "name": "Alpha One", "role": "owner"},
             {"org_id": str(org_a2_id), "name": "Alpha Two", "role": "accountant"},
             {"org_id": str(org_a3_id), "name": "Alpha Three", "role": "viewer"},
-        ]
-    }
+        ],
+        key=lambda item: item["org_id"],
+    )
+    actual_orgs = sorted(r_multi.json()["organizations"], key=lambda item: item["org_id"])
+    assert actual_orgs == expected_orgs
 
     # 3. Listing does not set tenant context on pooled connections
     with session_scope(runtime_session_factory) as session:

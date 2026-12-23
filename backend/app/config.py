@@ -2,8 +2,10 @@ from __future__ import annotations
 
 import os
 import re
+import tempfile
 from collections.abc import Mapping
 from dataclasses import dataclass, field
+from pathlib import Path
 
 from sqlalchemy.engine import URL, make_url
 
@@ -234,4 +236,36 @@ class AuthSettings:
             environment=environment,
             cookie_secure=cookie_secure,
             session_ttl_seconds=ttl_seconds,
+        )
+
+
+@dataclass(frozen=True)
+class StorageSettings:
+    """Centralized local storage and upload limit configuration."""
+
+    local_storage_root: Path
+    max_upload_size_bytes: int = 10_485_760
+
+    def __post_init__(self) -> None:
+        if self.max_upload_size_bytes <= 0:
+            raise ValueError("MAX_UPLOAD_SIZE_BYTES must be a positive integer.")
+
+    @classmethod
+    def from_env(cls, env: Mapping[str, str] | None = None) -> StorageSettings:
+        source = os.environ if env is None else env
+        raw_root = source.get("STORAGE_LOCAL_ROOT", "").strip()
+        root = (
+            Path(raw_root).resolve()
+            if raw_root
+            else (Path(tempfile.gettempdir()) / "billbridge-storage").resolve()
+        )
+        raw_max = source.get("MAX_UPLOAD_SIZE_BYTES", "10485760").strip()
+        try:
+            max_bytes = int(raw_max)
+        except ValueError as exc:
+            raise ValueError(f"MAX_UPLOAD_SIZE_BYTES must be an integer, got {raw_max!r}.") from exc
+
+        return cls(
+            local_storage_root=root,
+            max_upload_size_bytes=max_bytes,
         )

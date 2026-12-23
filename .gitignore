@@ -59,8 +59,8 @@ pgdata/
 postgres-data/
 
 # Uploaded Documents & Local Storage
-uploads/
-storage/
+/uploads/
+/storage/
 data/uploads/
 tmp/
 

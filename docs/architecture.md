@@ -46,6 +46,7 @@ No microservices, Redis, message brokers, or Kubernetes are part of the architec
   - Cookie-based database-backed authentication (`POST /api/v1/auth/register`, `POST /api/v1/auth/login`, `POST /api/v1/auth/logout`) with Argon2id password hashing and double-submit CSRF protection.
   - Organization listing (`GET /api/v1/organizations`) via least-privilege `SECURITY DEFINER` function `public.list_user_organizations(uuid)` (owned by `billbridge_membership_lookup`, without establishing `app.org_id`).
   - Organization selection and switching: clients pass `X-Org-Id: <uuid>` on tenant-scoped requests (no active organization is stored in the session). `get_tenant_session` verifies persisted membership via `public.resolve_user_org_role(uuid, uuid)` before calling `set_tenant_context(session, org_id)`.
+  - Core client management (`/api/v1/clients`): `GET /clients` (paginated, excludes archived by default unless `include_archived=true`), `GET /clients/{client_id}` (`viewer`+), and CSRF-protected `POST /clients`, `PATCH /clients/{client_id}`, `POST /clients/{client_id}/archive` (`accountant`+). Backed by `clients` with forced RLS and `SELECT, INSERT, UPDATE` only for `billbridge_app`.
 - **Planned:**
   - Domain logic organized into internal modules (documents, invoices, GST validation, accounting workflows).
   - Invoice upload intake, persisting original files via the storage abstraction, recording metadata, and enqueueing background processing jobs transactionally in PostgreSQL.

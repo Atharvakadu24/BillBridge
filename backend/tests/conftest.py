@@ -143,6 +143,7 @@ def _clean_test_tables_when_integration(request: pytest.FixtureRequest) -> Itera
         return
     engine: Engine = request.getfixturevalue("migration_engine")
     with engine.begin() as conn:
+        conn.execute(text("DELETE FROM clients"))
         conn.execute(text("DELETE FROM sessions"))
         conn.execute(text("DELETE FROM memberships"))
         conn.execute(text("DELETE FROM users"))

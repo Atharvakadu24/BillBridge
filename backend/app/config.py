@@ -3,6 +3,7 @@ from __future__ import annotations
 import os
 import re
 import tempfile
+import uuid
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -268,4 +269,45 @@ class StorageSettings:
         return cls(
             local_storage_root=root,
             max_upload_size_bytes=max_bytes,
+        )
+
+
+@dataclass(frozen=True)
+class WorkerSettings:
+    """Centralized background worker polling, backoff, and lease configuration."""
+
+    worker_id: str
+    poll_interval_seconds: float = 1.0
+    lease_timeout_seconds: int = 300
+    recovery_interval_seconds: float = 60.0
+    base_backoff_seconds: float = 5.0
+    max_backoff_seconds: float = 300.0
+
+    def __post_init__(self) -> None:
+        if not self.worker_id.strip():
+            raise ValueError("WORKER_ID must not be empty.")
+        if self.poll_interval_seconds <= 0:
+            raise ValueError("WORKER_POLL_INTERVAL_SECONDS must be positive.")
+        if self.lease_timeout_seconds <= 0:
+            raise ValueError("WORKER_LEASE_TIMEOUT_SECONDS must be positive.")
+        if self.recovery_interval_seconds <= 0:
+            raise ValueError("WORKER_RECOVERY_INTERVAL_SECONDS must be positive.")
+        if self.base_backoff_seconds <= 0:
+            raise ValueError("WORKER_BASE_BACKOFF_SECONDS must be positive.")
+        if self.max_backoff_seconds < self.base_backoff_seconds:
+            raise ValueError("WORKER_MAX_BACKOFF_SECONDS must be >= WORKER_BASE_BACKOFF_SECONDS.")
+
+    @classmethod
+    def from_env(cls, env: Mapping[str, str] | None = None) -> WorkerSettings:
+        source = os.environ if env is None else env
+        raw_worker_id = source.get("WORKER_ID", "").strip()
+        worker_id = raw_worker_id or f"worker-{os.getpid()}-{uuid.uuid4().hex[:8]}"
+
+        return cls(
+            worker_id=worker_id,
+            poll_interval_seconds=float(source.get("WORKER_POLL_INTERVAL_SECONDS", "1.0")),
+            lease_timeout_seconds=int(source.get("WORKER_LEASE_TIMEOUT_SECONDS", "300")),
+            recovery_interval_seconds=float(source.get("WORKER_RECOVERY_INTERVAL_SECONDS", "60.0")),
+            base_backoff_seconds=float(source.get("WORKER_BASE_BACKOFF_SECONDS", "5.0")),
+            max_backoff_seconds=float(source.get("WORKER_MAX_BACKOFF_SECONDS", "300.0")),
         )

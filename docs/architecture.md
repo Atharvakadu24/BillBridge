@@ -53,10 +53,15 @@ No microservices, Redis, message brokers, or Kubernetes are part of the architec
   - Invoice upload intake, persisting original files via the storage abstraction, recording metadata, and enqueueing background processing jobs transactionally in PostgreSQL.
   - Read/review/approval endpoints and deterministic validation before state transitions.
 
-### 3. Background Worker (Python) — *Planned*
-- Runs as a separate Python process alongside the API, sharing domain/validation/storage packages without exposing HTTP endpoints.
-- Polls the PostgreSQL job queue using `SELECT ... FOR UPDATE SKIP LOCKED` to claim jobs safely across concurrent worker instances.
-- Executes asynchronous tasks: invoking the AI extraction pipeline, running deterministic post-extraction validation, and updating invoice/job state atomically.
+### 3. Background Worker (Python) — *Phase 4.2 Foundation*
+- **Implemented (`backend/app/jobs/`, `backend/app/worker/`):**
+  - Run locally via `uv run python -m app.worker` (configured by `WORKER_ID`, `WORKER_POLL_INTERVAL_SECONDS`, `WORKER_LEASE_TIMEOUT_SECONDS`, `WORKER_RECOVERY_INTERVAL_SECONDS`, `WORKER_BASE_BACKOFF_SECONDS`, `WORKER_MAX_BACKOFF_SECONDS`).
+  - Claims eligible `queued` jobs (`run_after <= now()`) atomically via `SECURITY DEFINER` function `public.claim_next_extraction_job(text)` using `SELECT ... FOR UPDATE SKIP LOCKED` (owned by least-privilege `billbridge_job_queue` role).
+  - Executes `JobHandler` strictly **outside** any open database transaction or checked-out connection, then opens a short `session_scope()` transaction with `set_tenant_context(session, job.org_id)` for `complete_job` / `fail_job`.
+  - Enforces bounded exponential backoff retries (`attempts < max_attempts` → `queued`, exhausted/permanent → `dead`) and stale-lease protection (`WHERE status = 'running' AND locked_by = :worker_id`).
+  - Recovers expired `running` leases via `public.recover_expired_extraction_jobs(integer)` using `FOR UPDATE SKIP LOCKED`.
+  - Handles `SIGINT`/`SIGTERM` cleanly and disposes the SQLAlchemy engine on shutdown.
+- **Limitation / Planned:** Actual OCR, PDF parsing, and LLM extraction handlers are not implemented yet; when `handler=None`, the worker safely refrains from claiming or falsely marking jobs as `succeeded`.
 
 ### 4. Database, Migrations, Role Separation, and RLS — *Phase 2.2 Implemented (Identity/Tenancy)*
 - **SQLAlchemy 2.x & psycopg 3 (`backend/app/db/`):**

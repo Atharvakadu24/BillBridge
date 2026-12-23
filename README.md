@@ -26,8 +26,26 @@ Accounts payable and bookkeeping teams spend significant manual effort extractin
 
 ## Current Development Status
 
-**Milestone 1 — Engineering Foundation (In Progress / Initial Setup):**
-- Repository initialization, documentation, and local PostgreSQL development configuration (`docker-compose.yml` and `.env.example`) are established.
-- No frontend, backend API, background worker, database schema/migrations, or AI extraction code has been implemented yet.
+**Phase 2.1 — Minimal Backend Foundation:**
+- Repository setup, documentation, and local PostgreSQL development configuration (`docker-compose.yml` and `.env.example`) are established.
+- A minimal FastAPI backend (`backend/`) is initialized with a `GET /health` endpoint and health-check test.
+- Database connections, authentication, frontend, worker, and invoice processing features are not yet implemented.
+
+## Backend Local Setup
+
+From the `backend/` directory (requires Python 3.12+ and [uv](https://docs.astral.sh/uv/)):
+
+```bash
+uv sync
+uv run uvicorn app.main:app --reload
+```
+
+Run tests and linter:
+
+```bash
+uv run python -m pytest
+uv run ruff check .
+uv run ruff format --check .
+```
 
 See [docs/architecture.md](docs/architecture.md) for architectural boundaries, component responsibilities, and design invariants.

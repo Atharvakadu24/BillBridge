@@ -8,7 +8,7 @@ This document defines the agreed high-level architecture, component responsibili
 | --- | --- | --- |
 | Local PostgreSQL container (`docker-compose.yml`) | **Configured** | Development database service with named volume and health check |
 | Frontend (Next.js + TypeScript) | **Planned** | Not yet initialized |
-| Backend API (FastAPI modular monolith) | **Planned** | Not yet initialized |
+| Backend API (FastAPI modular monolith) | **Minimal Foundation** | FastAPI app with `GET /health` and test suite in `backend/`; domain modules, DB, and auth planned |
 | Background Worker (Python) | **Planned** | Not yet initialized |
 | Database schema & migrations | **Planned** | Not yet created |
 | Storage & AI extraction abstractions | **Planned** | Not yet implemented |
@@ -40,11 +40,13 @@ No microservices, Redis, message brokers, or Kubernetes are part of the architec
 - Communicates exclusively with the FastAPI backend over typed HTTP/JSON APIs.
 - Never performs authoritative financial or GST validation on its own; displays validation states and discrepancies returned by the backend.
 
-### 2. Backend API (FastAPI Modular Monolith) — *Planned*
-- Owns authentication, authorization, and tenant context enforcement.
-- Organizes domain logic into internal modules (e.g., documents, invoices, GST validation, accounting workflows) within a single deployable service.
-- Handles invoice upload intake, persists original files via the storage abstraction, records metadata, and enqueues background processing jobs transactionally in PostgreSQL.
-- Exposes read/review/approval endpoints and runs deterministic validation before state transitions.
+### 2. Backend API (FastAPI Modular Monolith) — *Minimal Foundation*
+- **Implemented:** Minimal FastAPI application (`backend/app/main.py`) exposing `GET /health` for liveness checks.
+- **Planned:**
+  - Authentication, authorization, and tenant context enforcement.
+  - Domain logic organized into internal modules (e.g., documents, invoices, GST validation, accounting workflows) within a single deployable service.
+  - Invoice upload intake, persisting original files via the storage abstraction, recording metadata, and enqueueing background processing jobs transactionally in PostgreSQL.
+  - Read/review/approval endpoints and deterministic validation before state transitions.
 
 ### 3. Background Worker (Python) — *Planned*
 - Runs as a separate Python process alongside the API, sharing domain/validation/storage packages without exposing HTTP endpoints.

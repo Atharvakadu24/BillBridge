@@ -40,11 +40,14 @@ No microservices, Redis, message brokers, or Kubernetes are part of the architec
 - Communicates exclusively with the FastAPI backend over typed HTTP/JSON APIs.
 - Never performs authoritative financial or GST validation on its own; displays validation states and discrepancies returned by the backend.
 
-### 2. Backend API (FastAPI Modular Monolith) — *Minimal Foundation*
-- **Implemented:** Minimal FastAPI application (`backend/app/main.py`) exposing `GET /health` for liveness checks.
+### 2. Backend API (FastAPI Modular Monolith) — *Auth & Tenancy Foundation*
+- **Implemented:**
+  - `GET /health` liveness check (`backend/app/main.py`).
+  - Cookie-based database-backed authentication (`POST /api/v1/auth/register`, `POST /api/v1/auth/login`, `POST /api/v1/auth/logout`) with Argon2id password hashing and double-submit CSRF protection.
+  - Organization listing (`GET /api/v1/organizations`) via least-privilege `SECURITY DEFINER` function `public.list_user_organizations(uuid)` (owned by `billbridge_membership_lookup`, without establishing `app.org_id`).
+  - Organization selection and switching: clients pass `X-Org-Id: <uuid>` on tenant-scoped requests (no active organization is stored in the session). `get_tenant_session` verifies persisted membership via `public.resolve_user_org_role(uuid, uuid)` before calling `set_tenant_context(session, org_id)`.
 - **Planned:**
-  - Authentication, authorization, and tenant context enforcement.
-  - Domain logic organized into internal modules (e.g., documents, invoices, GST validation, accounting workflows) within a single deployable service.
+  - Domain logic organized into internal modules (documents, invoices, GST validation, accounting workflows).
   - Invoice upload intake, persisting original files via the storage abstraction, recording metadata, and enqueueing background processing jobs transactionally in PostgreSQL.
   - Read/review/approval endpoints and deterministic validation before state transitions.
 

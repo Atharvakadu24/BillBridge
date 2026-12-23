@@ -8,6 +8,7 @@ from fastapi import FastAPI
 from app.auth.router import router as auth_router
 from app.config import AuthSettings, DatabaseSettings
 from app.db.session import create_db_engine, create_session_factory
+from app.organizations.router import router as organizations_router
 
 
 @asynccontextmanager
@@ -37,6 +38,7 @@ app = FastAPI(
 )
 
 app.include_router(auth_router)
+app.include_router(organizations_router)
 
 
 @app.get("/health")

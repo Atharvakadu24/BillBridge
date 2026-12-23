@@ -1,9 +1,39 @@
+from __future__ import annotations
+
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+
 from fastapi import FastAPI
+
+from app.auth.router import router as auth_router
+from app.config import DatabaseSettings
+from app.db.session import create_db_engine, create_session_factory
+
+
+@asynccontextmanager
+async def lifespan(application: FastAPI) -> AsyncIterator[None]:
+    """Manage runtime database engine lifecycle without connecting at import time."""
+    if getattr(application.state, "session_factory", None) is not None:
+        yield
+        return
+
+    settings = DatabaseSettings.from_env()
+    engine = create_db_engine(settings.runtime_url, echo=settings.sql_echo)
+    application.state.engine = engine
+    application.state.session_factory = create_session_factory(engine)
+    try:
+        yield
+    finally:
+        engine.dispose()
+
 
 app = FastAPI(
     title="BillBridge",
     description="AI-powered invoice processing, GST validation, and accounting workflow API.",
+    lifespan=lifespan,
 )
+
+app.include_router(auth_router)
 
 
 @app.get("/health")

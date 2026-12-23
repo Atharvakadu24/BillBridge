@@ -1,0 +1,22 @@
+services:
+  postgres:
+    image: postgres:16.6-alpine
+    container_name: billbridge-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-billbridge}
+      POSTGRES_USER: ${POSTGRES_USER:-billbridge}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-billbridge_dev_password}
+    ports:
+      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-billbridge} -d ${POSTGRES_DB:-billbridge}"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+volumes:
+  postgres_data:

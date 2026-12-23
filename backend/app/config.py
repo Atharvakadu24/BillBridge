@@ -1,0 +1,197 @@
+from __future__ import annotations
+
+import os
+import re
+from collections.abc import Mapping
+from dataclasses import dataclass, field
+
+from sqlalchemy.engine import URL, make_url
+
+_DEV_MIGRATION_PASSWORD = "billbridge_dev_password"
+_DEV_APP_PASSWORD = "billbridge_app_dev_password"
+_PG_IDENTIFIER_RE = re.compile(r"^[a-z_][a-z0-9_]*$")
+
+
+def validate_pg_identifier(value: str, label: str = "identifier") -> str:
+    """Validate a lowercase PostgreSQL identifier to prevent unsafe SQL interpolation."""
+    if not _PG_IDENTIFIER_RE.match(value):
+        raise ValueError(
+            f"Invalid PostgreSQL {label}: {value!r}. "
+            "Must start with a lowercase letter or underscore and contain only [a-z0-9_]."
+        )
+    return value
+
+
+def build_postgres_url(
+    *,
+    username: str,
+    password: str,
+    host: str,
+    port: int,
+    database: str,
+) -> URL:
+    """Build a SQLAlchemy PostgreSQL+psycopg URL safely without string concatenation."""
+    if not username:
+        raise ValueError("Database username must not be empty.")
+    if not password:
+        raise ValueError("Database password must not be empty.")
+    if not host:
+        raise ValueError("Database host must not be empty.")
+    if not database:
+        raise ValueError("Database name must not be empty.")
+    if not (1 <= port <= 65535):
+        raise ValueError(f"Database port must be between 1 and 65535, got {port}.")
+
+    return URL.create(
+        drivername="postgresql+psycopg",
+        username=username,
+        password=password,
+        host=host,
+        port=port,
+        database=database,
+    )
+
+
+def _normalize_explicit_url(raw_url: str) -> URL:
+    url = make_url(raw_url)
+    if url.drivername in ("postgresql", "postgres"):
+        url = url.set(drivername="postgresql+psycopg")
+    elif url.drivername != "postgresql+psycopg":
+        raise ValueError(
+            f"Unsupported database driver {url.drivername!r}; expected 'postgresql+psycopg'."
+        )
+    if not url.database:
+        raise ValueError("Explicit database URL must include a database name.")
+    return url
+
+
+def _parse_bool(raw: str | None, default: bool = False) -> bool:
+    if raw is None:
+        return default
+    return raw.strip().lower() in {"1", "true", "yes", "on"}
+
+
+@dataclass(frozen=True)
+class DatabaseSettings:
+    """Centralized, secret-safe PostgreSQL configuration for runtime, migrations, and tests."""
+
+    environment: str = "development"
+    postgres_host: str = "127.0.0.1"
+    postgres_port: int = 5432
+    postgres_db: str = "billbridge"
+    migration_user: str = "billbridge"
+    migration_password: str = field(default=_DEV_MIGRATION_PASSWORD, repr=False)
+    app_user: str = "billbridge_app"
+    app_password: str = field(default=_DEV_APP_PASSWORD, repr=False)
+    test_postgres_db: str = "billbridge_test"
+    explicit_database_url: str | None = field(default=None, repr=False)
+    explicit_migration_url: str | None = field(default=None, repr=False)
+    sql_echo: bool = False
+
+    def __post_init__(self) -> None:
+        validate_pg_identifier(self.migration_user, "migration_user")
+        validate_pg_identifier(self.app_user, "app_user")
+        if self.app_user == self.migration_user:
+            raise ValueError(
+                "APP_DB_USER and POSTGRES_USER must be distinct roles to enforce RLS isolation."
+            )
+        if not (1 <= self.postgres_port <= 65535):
+            raise ValueError(
+                f"POSTGRES_PORT must be between 1 and 65535, got {self.postgres_port}."
+            )
+        if self.environment == "production":
+            self._validate_production_settings()
+
+    def _validate_production_settings(self) -> None:
+        runtime_password = self.runtime_url.password
+        if not runtime_password or runtime_password == _DEV_APP_PASSWORD:
+            raise ValueError(
+                "Production environment cannot use an empty or default local runtime password."
+            )
+        migration_password = self.migration_url.password
+        if not migration_password or migration_password == _DEV_MIGRATION_PASSWORD:
+            raise ValueError(
+                "Production environment cannot use an empty or default local migration password."
+            )
+
+    @property
+    def runtime_url(self) -> URL:
+        """Connection URL for the non-privileged runtime application role."""
+        if self.explicit_database_url:
+            return _normalize_explicit_url(self.explicit_database_url)
+        return build_postgres_url(
+            username=self.app_user,
+            password=self.app_password,
+            host=self.postgres_host,
+            port=self.postgres_port,
+            database=self.postgres_db,
+        )
+
+    @property
+    def migration_url(self) -> URL:
+        """Connection URL for the administrative/migration role."""
+        if self.explicit_migration_url:
+            return _normalize_explicit_url(self.explicit_migration_url)
+        return build_postgres_url(
+            username=self.migration_user,
+            password=self.migration_password,
+            host=self.postgres_host,
+            port=self.postgres_port,
+            database=self.postgres_db,
+        )
+
+    @property
+    def test_runtime_url(self) -> URL:
+        """Runtime connection URL targeting the isolated test database."""
+        self._assert_distinct_test_db()
+        return build_postgres_url(
+            username=self.app_user,
+            password=self.app_password,
+            host=self.postgres_host,
+            port=self.postgres_port,
+            database=self.test_postgres_db,
+        )
+
+    @property
+    def test_migration_url(self) -> URL:
+        """Migration connection URL targeting the isolated test database."""
+        self._assert_distinct_test_db()
+        return build_postgres_url(
+            username=self.migration_user,
+            password=self.migration_password,
+            host=self.postgres_host,
+            port=self.postgres_port,
+            database=self.test_postgres_db,
+        )
+
+    def _assert_distinct_test_db(self) -> None:
+        if self.test_postgres_db == self.postgres_db:
+            raise ValueError(
+                "TEST_POSTGRES_DB must not equal POSTGRES_DB; "
+                "refusing to run integration tests against the development database."
+            )
+
+    @classmethod
+    def from_env(cls, env: Mapping[str, str] | None = None) -> DatabaseSettings:
+        """Load DatabaseSettings from environment variables (defaults to os.environ)."""
+        source = os.environ if env is None else env
+        raw_port = source.get("POSTGRES_PORT", "5432")
+        try:
+            port = int(raw_port)
+        except ValueError as exc:
+            raise ValueError(f"POSTGRES_PORT must be an integer, got {raw_port!r}.") from exc
+
+        return cls(
+            environment=source.get("APP_ENV", "development").strip().lower(),
+            postgres_host=source.get("POSTGRES_HOST", "127.0.0.1").strip(),
+            postgres_port=port,
+            postgres_db=source.get("POSTGRES_DB", "billbridge").strip(),
+            migration_user=source.get("POSTGRES_USER", "billbridge").strip(),
+            migration_password=source.get("POSTGRES_PASSWORD", _DEV_MIGRATION_PASSWORD),
+            app_user=source.get("APP_DB_USER", "billbridge_app").strip(),
+            app_password=source.get("APP_DB_PASSWORD", _DEV_APP_PASSWORD),
+            test_postgres_db=source.get("TEST_POSTGRES_DB", "billbridge_test").strip(),
+            explicit_database_url=source.get("DATABASE_URL") or None,
+            explicit_migration_url=source.get("MIGRATION_DATABASE_URL") or None,
+            sql_echo=_parse_bool(source.get("DB_ECHO"), default=False),
+        )

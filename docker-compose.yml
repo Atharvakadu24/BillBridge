@@ -7,10 +7,13 @@ services:
       POSTGRES_DB: ${POSTGRES_DB:-billbridge}
       POSTGRES_USER: ${POSTGRES_USER:-billbridge}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-billbridge_dev_password}
+      APP_DB_USER: ${APP_DB_USER:-billbridge_app}
+      APP_DB_PASSWORD: ${APP_DB_PASSWORD:-billbridge_app_dev_password}
     ports:
       - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
+      - ./docker/postgres/init-app-role.sh:/docker-entrypoint-initdb.d/01-init-app-role.sh:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-billbridge} -d ${POSTGRES_DB:-billbridge}"]
       interval: 5s

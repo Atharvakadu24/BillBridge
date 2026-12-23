@@ -6,11 +6,11 @@ This document defines the agreed high-level architecture, component responsibili
 
 | Component | Status | Notes |
 | --- | --- | --- |
-| Local PostgreSQL container (`docker-compose.yml`) | **Configured** | Development database service with named volume and health check |
+| Local PostgreSQL container (`docker-compose.yml`) | **Configured** | Development database service with named volume, health check, and runtime role init |
 | Frontend (Next.js + TypeScript) | **Planned** | Not yet initialized |
-| Backend API (FastAPI modular monolith) | **Minimal Foundation** | FastAPI app with `GET /health` and test suite in `backend/`; domain modules, DB, and auth planned |
+| Backend API (FastAPI modular monolith) | **Minimal Foundation** | FastAPI app with `GET /health`, SQLAlchemy 2.x + psycopg 3 config/session/tenant helpers |
 | Background Worker (Python) | **Planned** | Not yet initialized |
-| Database schema & migrations | **Planned** | Not yet created |
+| Database schema & migrations (Alembic) | **Phase 2.2 Implemented** | Initial identity/tenancy schema (`organizations`, `users`, `memberships`, `sessions`) + RLS |
 | Storage & AI extraction abstractions | **Planned** | Not yet implemented |
 
 ---
@@ -53,12 +53,26 @@ No microservices, Redis, message brokers, or Kubernetes are part of the architec
 - Polls the PostgreSQL job queue using `SELECT ... FOR UPDATE SKIP LOCKED` to claim jobs safely across concurrent worker instances.
 - Executes asynchronous tasks: invoking the AI extraction pipeline, running deterministic post-extraction validation, and updating invoice/job state atomically.
 
-### 4. Database & Queue (PostgreSQL) — *Configured for local dev; schema planned*
-- Serves as the single source of truth for relational business data, audit trails, and background jobs.
-- **PostgreSQL-backed queue principles:**
-  - Jobs are inserted in the same database transaction as the domain record (avoiding dual-write inconsistencies).
-  - Workers claim jobs with `SELECT ... FOR UPDATE SKIP LOCKED` so multiple workers never process the same job simultaneously.
-  - Job records track status, attempt count, `run_at` scheduling for backoff/retries, and error context.
+### 4. Database, Migrations, Role Separation, and RLS — *Phase 2.2 Implemented (Identity/Tenancy)*
+- **SQLAlchemy 2.x & psycopg 3 (`backend/app/db/`):**
+  - Synchronous `Engine` and `sessionmaker` factories (`session.py`) with `pool_pre_ping=True`, `expire_on_commit=False`, and `session_scope` for guaranteed rollback/close on exceptions. No connections are opened at import time.
+  - Typed ORM base (`base.py`) with deterministic `MetaData` naming conventions, UUID primary keys, and timezone-aware `created_at` timestamps.
+  - Centralized `DatabaseSettings` (`backend/app/config.py`) builds URLs via `URL.create` without unsafe string concatenation, masks secrets in `repr`, and separates `runtime_url` from `migration_url`.
+- **Alembic (`backend/alembic/`):**
+  - Reads `migration_url` from `DatabaseSettings.from_env()` and imports `Base.metadata` for autogeneration.
+  - Initial migration `0001_initial_identity_tenancy` enables `citext`, creates `organizations`, `users`, `memberships`, and `sessions`, enables/forces RLS, and grants least-privilege DML (`SELECT, INSERT, UPDATE, DELETE`) to the runtime role.
+- **Schema Decisions (`backend/app/models/identity.py`):**
+  - **Case-insensitive email uniqueness:** Enforced at the database level via PostgreSQL `CITEXT` (`users.email` unique constraint) plus a non-blank `CHECK` constraint.
+  - **Membership roles (`CHECK` constraint vs. native `ENUM`):** `memberships.role` uses `VARCHAR(32)` with `CHECK (role IN ('owner', 'accountant', 'viewer'))` rather than a native PostgreSQL `ENUM`. `CHECK` constraints can be altered cleanly inside transactional Alembic migrations without `ALTER TYPE` restrictions.
+  - **Sessions:** Stores only `token_hash` (unique, required) and `expires_at` (timezone-aware), never raw tokens.
+- **Database Role Separation:**
+  - **Migration/admin role (`POSTGRES_USER`, default `billbridge`):** Owns tables and runs Alembic migrations.
+  - **Runtime application role (`APP_DB_USER`, default `billbridge_app`):** Provisioned as `LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS`, does not own tables, and receives only DML grants.
+- **Tenant Context & RLS Coverage:**
+  - `set_tenant_context(session, org_id)` (`backend/app/db/tenant.py`) requires a `uuid.UUID` and an active transaction, executing parameterized `SELECT set_config('app.org_id', :org_id, true)` (transaction-local, automatically reset on commit or rollback).
+  - `organizations` and `memberships` have `ENABLE ROW LEVEL SECURITY` and `FORCE ROW LEVEL SECURITY` with `USING` and `WITH CHECK` policies matching `NULLIF(current_setting('app.org_id', true), '')::uuid`. Missing/empty `app.org_id` fails closed (0 rows visible, inserts/updates/deletes rejected).
+  - **Limitations:** `users` (global identity) and `sessions` (user-scoped) are not `org_id`-scoped and do not use `app.org_id` RLS. Authentication endpoints, request-level tenant middleware, and a controlled registration bootstrap (either pre-generating `org_id` and setting `app.org_id` in the registration transaction, or a tightly scoped `SECURITY DEFINER` function) are not yet implemented.
+- **Queueing (Planned):** PostgreSQL-backed job queue (`SELECT ... FOR UPDATE SKIP LOCKED`) will be added in a subsequent milestone.
 
 ### 5. File Storage Abstraction — *Planned*
 - Decouples document persistence from the underlying storage backend.

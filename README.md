@@ -26,24 +26,54 @@ Accounts payable and bookkeeping teams spend significant manual effort extractin
 
 ## Current Development Status
 
-**Phase 2.1 — Minimal Backend Foundation:**
-- Repository setup, documentation, and local PostgreSQL development configuration (`docker-compose.yml` and `.env.example`) are established.
-- A minimal FastAPI backend (`backend/`) is initialized with a `GET /health` endpoint and health-check test.
-- Database connections, authentication, frontend, worker, and invoice processing features are not yet implemented.
+**Phase 2.2 — Database and Tenancy Foundation:**
+- Local PostgreSQL development configuration (`docker-compose.yml`, `.env.example`, and `docker/postgres/init-app-role.sh`) provisions separated migration (`billbridge`) and non-privileged runtime (`billbridge_app`) roles.
+- FastAPI backend (`backend/`) includes `GET /health`, SQLAlchemy 2.x + psycopg 3 database infrastructure, Alembic migrations, initial identity/organization schema (`organizations`, `users`, `memberships`, `sessions`), and PostgreSQL Row-Level Security (RLS) tenant-context helpers.
+- Authentication endpoints, frontend, background worker, and invoice processing features are not yet implemented.
 
 ## Backend Local Setup
+
+### 1. Configure and Start PostgreSQL
+
+Copy `.env.example` to `.env` in the repository root and start PostgreSQL:
+
+```bash
+cp .env.example .env
+docker-compose up -d
+```
+
+### 2. Install Dependencies and Apply Migrations
 
 From the `backend/` directory (requires Python 3.12+ and [uv](https://docs.astral.sh/uv/)):
 
 ```bash
 uv sync
-uv run uvicorn app.main:app --reload
+uv run python -m alembic upgrade head
 ```
 
-Run tests and linter:
+### 3. Run the Application
 
 ```bash
-uv run python -m pytest
+uv run python -m uvicorn app.main:app --reload
+```
+
+### 4. Run Tests and Linter
+
+Unit tests (no database required):
+
+```bash
+uv run python -m pytest -m unit
+```
+
+PostgreSQL integration tests (targets `TEST_POSTGRES_DB`, separate from `POSTGRES_DB`; requires PostgreSQL running):
+
+```bash
+uv run python -m pytest -m integration
+```
+
+Lint and format checks:
+
+```bash
 uv run ruff check .
 uv run ruff format --check .
 ```

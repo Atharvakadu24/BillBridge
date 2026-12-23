@@ -3,7 +3,10 @@ name = "billbridge-backend"
 version = "0.1.0"
 requires-python = ">=3.12"
 dependencies = [
+    "alembic>=1.20.1",
     "fastapi>=0.168.4",
+    "psycopg[binary]>=3.3.11",
+    "sqlalchemy>=2.0",
     "uvicorn[standard]>=0.58.0",
 ]
 
@@ -24,4 +27,8 @@ select = ["E", "F", "I", "UP", "B"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["."]
+markers = [
+    "unit: fast tests that do not require a PostgreSQL database",
+    "integration: tests requiring a live PostgreSQL database",
+]
 

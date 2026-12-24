@@ -123,6 +123,32 @@ class LocalStorageBackend:
                 except OSError:
                     logger.warning("Failed to remove temporary upload file.")
 
+    def save_bytes(self, data: bytes, *, storage_key: str) -> int:
+        target_path = self._resolve_key(storage_key)
+        tmp_dir = self._root_dir / ".tmp"
+        tmp_dir.mkdir(parents=True, exist_ok=True)
+        tmp_path: Path | None = None
+        try:
+            with tempfile.NamedTemporaryFile(dir=tmp_dir, prefix="artifact_", delete=False) as tmp:
+                tmp_path = Path(tmp.name)
+                tmp.write(data)
+            target_path.parent.mkdir(parents=True, exist_ok=True)
+            os.replace(tmp_path, target_path)
+            tmp_path = None
+            return len(data)
+        finally:
+            if tmp_path is not None:
+                try:
+                    tmp_path.unlink(missing_ok=True)
+                except OSError:
+                    logger.warning("Failed to remove temporary artifact file.")
+
+    def open_read(self, storage_key: str) -> BinaryIO:
+        target_path = self._resolve_key(storage_key)
+        if not target_path.is_file():
+            raise StorageError("Stored object not found.")
+        return target_path.open("rb")
+
     def delete(self, storage_key: str) -> None:
         target_path = self._resolve_key(storage_key)
         target_path.unlink(missing_ok=True)

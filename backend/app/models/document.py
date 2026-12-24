@@ -215,3 +215,52 @@ class UploadIdempotencyKey(Base):
         nullable=False,
     )
     created_at: Mapped[created_at_col]
+
+
+class DocumentPreprocessingResult(Base):
+    """Metadata and storage-artifact reference for normalized document preprocessing."""
+
+    __tablename__ = "document_preprocessing_results"
+    __table_args__ = (
+        CheckConstraint("page_count > 0", name="page_count_positive"),
+        CheckConstraint("artifact_size_bytes > 0", name="artifact_size_bytes_positive"),
+        CheckConstraint(
+            "processing_path IN ('text_layer', 'ocr', 'mixed', 'empty')",
+            name="valid_processing_path",
+        ),
+        CheckConstraint(
+            "length(btrim(artifact_storage_key)) > 0",
+            name="artifact_storage_key_not_blank",
+        ),
+        CheckConstraint("length(btrim(artifact_sha256)) = 64", name="artifact_sha256_length"),
+        ForeignKeyConstraint(
+            ["org_id", "document_id"],
+            ["documents.org_id", "documents.id"],
+            ondelete="CASCADE",
+            name="fk_doc_preproc_org_doc_documents",
+        ),
+        UniqueConstraint("org_id", "document_id", name="uq_doc_preproc_org_doc"),
+        Index("ix_doc_preproc_org_id", "org_id"),
+    )
+
+    id: Mapped[uuid_pk]
+    org_id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), nullable=False)
+    document_id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), nullable=False)
+    schema_version: Mapped[str] = mapped_column(String(16), nullable=False)
+    processing_path: Mapped[str] = mapped_column(String(24), nullable=False)
+    page_count: Mapped[int] = mapped_column(Integer(), nullable=False)
+    artifact_storage_key: Mapped[str] = mapped_column(String(512), nullable=False, unique=True)
+    artifact_sha256: Mapped[str] = mapped_column(CHAR(64), nullable=False)
+    artifact_size_bytes: Mapped[int] = mapped_column(BigInteger(), nullable=False)
+    warnings: Mapped[list[str]] = mapped_column(
+        JSONB(),
+        nullable=False,
+        default=list,
+        server_default=text("'[]'::jsonb"),
+    )
+    created_at: Mapped[created_at_col]
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        server_default=func.now(),
+    )

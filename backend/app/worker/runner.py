@@ -8,7 +8,7 @@ from typing import Any
 
 from sqlalchemy.orm import Session, sessionmaker
 
-from app.config import DatabaseSettings, WorkerSettings
+from app.config import DatabaseSettings, PreprocessingSettings, StorageSettings, WorkerSettings
 from app.db.session import create_db_engine, create_session_factory
 from app.jobs.service import (
     StaleJobLeaseError,
@@ -18,6 +18,7 @@ from app.jobs.service import (
     recover_expired_jobs,
     sanitize_job_error,
 )
+from app.storage.local import LocalStorageBackend
 from app.worker.handler import JobHandler, PermanentJobError
 
 logger = logging.getLogger(__name__)
@@ -101,6 +102,12 @@ class DocumentWorker:
         # Handler runs strictly outside any open DB transaction or checked-out connection.
         try:
             model_used = self._handler.handle(job)
+        except StaleJobLeaseError:
+            logger.warning(
+                "Skipped persistence because job lease was lost.",
+                extra={"worker_id": self.worker_id, "job_id": str(job.id)},
+            )
+            return True
         except PermanentJobError as exc:
             self._safe_fail(job.org_id, job.id, exc, transient=False)
             return True
@@ -191,13 +198,27 @@ class DocumentWorker:
 
 def main() -> None:
     """Executable entry point for running the BillBridge background worker."""
+    from app.preprocessing.handler import PreprocessingHandler
+
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
     db_settings = DatabaseSettings.from_env()
     worker_settings = WorkerSettings.from_env()
+    storage_settings = StorageSettings.from_env()
+    preproc_settings = PreprocessingSettings.from_env()
 
     engine = create_db_engine(db_settings.runtime_url, echo=db_settings.sql_echo)
     session_factory = create_session_factory(engine)
-    worker = DocumentWorker(session_factory, settings=worker_settings, handler=None)
+    storage = LocalStorageBackend(
+        root_dir=storage_settings.local_storage_root,
+        max_size_bytes=storage_settings.max_upload_size_bytes,
+    )
+    handler = PreprocessingHandler(
+        session_factory,
+        storage=storage,
+        settings=preproc_settings,
+        lease_timeout_seconds=worker_settings.lease_timeout_seconds,
+    )
+    worker = DocumentWorker(session_factory, settings=worker_settings, handler=handler)
 
     def _handle_signal(_signum: int, _frame: Any) -> None:
         worker.request_stop()

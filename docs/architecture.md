@@ -61,7 +61,8 @@ No microservices, Redis, message brokers, or Kubernetes are part of the architec
   - Enforces bounded exponential backoff retries (`attempts < max_attempts` → `queued`, exhausted/permanent → `dead`) and stale-lease protection (`WHERE status = 'running' AND locked_by = :worker_id`).
   - Recovers expired `running` leases via `public.recover_expired_extraction_jobs(integer)` using `FOR UPDATE SKIP LOCKED`.
   - Handles `SIGINT`/`SIGTERM` cleanly and disposes the SQLAlchemy engine on shutdown.
-- **Limitation / Planned:** Actual OCR, PDF parsing, and LLM extraction handlers are not implemented yet; when `handler=None`, the worker safely refrains from claiming or falsely marking jobs as `succeeded`.
+  - **Preprocessing & OCR (`backend/app/preprocessing/`):** `PreprocessingHandler` reads uploaded PDFs/JPGs/PNGs via `StorageBackend`, extracts digital PDF text layers with `pdfplumber` (MIT) and falls back per-page to `pypdfium2` (Apache-2.0/BSD) + `Pillow` (HPND) + local `tesseract` CLI (Apache-2.0, `TESSERACT_CMD`, `TESSERACT_LANG=eng`) when text layers are unusable or for images. Outputs versioned `PreprocessedDocument` JSON (`normalized_top_left_0_1` origin top-left `[0,1]`) as storage artifacts referenced by `document_preprocessing_results` (forced RLS, `SELECT, INSERT, UPDATE` only for `billbridge_app`). Resource limits are enforced via `PREPROCESS_MAX_PDF_PAGES` (`25`), `PREPROCESS_MAX_IMAGE_PIXELS` (`25000000`), `PREPROCESS_MAX_IMAGE_DIMENSION` (`10000`), `PREPROCESS_PDF_RENDER_DPI` (`200`), and OCR timeouts (`15s`/page, `90s`/document).
+- **Limitation / Planned:** Local `tesseract` executable must be installed on the host for OCR pages/images; LLM extraction, GST validation, and invoice creation are not implemented yet.
 
 ### 4. Database, Migrations, Role Separation, and RLS — *Phase 2.2 Implemented (Identity/Tenancy)*
 - **SQLAlchemy 2.x & psycopg 3 (`backend/app/db/`):**

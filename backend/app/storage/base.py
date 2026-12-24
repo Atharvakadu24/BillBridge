@@ -43,6 +43,12 @@ class StorageBackend(Protocol):
     ) -> StoredObject:
         """Stream bytes to storage, validate signature/size, and compute SHA-256."""
 
+    def save_bytes(self, data: bytes, *, storage_key: str) -> int:
+        """Atomically persist bytes to an explicit storage key and return byte count."""
+
+    def open_read(self, storage_key: str) -> BinaryIO:
+        """Open a stored object for binary reading."""
+
     def delete(self, storage_key: str) -> None:
         """Delete a stored object by storage key."""
 

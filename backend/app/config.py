@@ -311,3 +311,55 @@ class WorkerSettings:
             base_backoff_seconds=float(source.get("WORKER_BASE_BACKOFF_SECONDS", "5.0")),
             max_backoff_seconds=float(source.get("WORKER_MAX_BACKOFF_SECONDS", "300.0")),
         )
+
+
+@dataclass(frozen=True)
+class PreprocessingSettings:
+    """Centralized PDF/image preprocessing and local OCR resource limits."""
+
+    tesseract_cmd: str = "tesseract"
+    tesseract_lang: str = "eng"
+    max_pdf_pages: int = 25
+    max_image_pixels: int = 25_000_000
+    max_image_dimension: int = 10_000
+    pdf_render_dpi: int = 200
+    ocr_timeout_per_page_seconds: float = 15.0
+    ocr_timeout_document_seconds: float = 90.0
+    min_text_layer_chars: int = 20
+    min_text_layer_words: int = 3
+
+    def __post_init__(self) -> None:
+        if not self.tesseract_cmd.strip():
+            raise ValueError("TESSERACT_CMD must not be empty.")
+        if not self.tesseract_lang.strip():
+            raise ValueError("TESSERACT_LANG must not be empty.")
+        if self.max_pdf_pages <= 0:
+            raise ValueError("PREPROCESS_MAX_PDF_PAGES must be positive.")
+        if self.max_image_pixels <= 0:
+            raise ValueError("PREPROCESS_MAX_IMAGE_PIXELS must be positive.")
+        if self.max_image_dimension <= 0:
+            raise ValueError("PREPROCESS_MAX_IMAGE_DIMENSION must be positive.")
+        if not (72 <= self.pdf_render_dpi <= 400):
+            raise ValueError("PREPROCESS_PDF_RENDER_DPI must be between 72 and 400.")
+        if self.ocr_timeout_per_page_seconds <= 0 or self.ocr_timeout_document_seconds <= 0:
+            raise ValueError("OCR timeouts must be positive.")
+
+    @classmethod
+    def from_env(cls, env: Mapping[str, str] | None = None) -> PreprocessingSettings:
+        source = os.environ if env is None else env
+        return cls(
+            tesseract_cmd=source.get("TESSERACT_CMD", "tesseract").strip(),
+            tesseract_lang=source.get("TESSERACT_LANG", "eng").strip(),
+            max_pdf_pages=int(source.get("PREPROCESS_MAX_PDF_PAGES", "25")),
+            max_image_pixels=int(source.get("PREPROCESS_MAX_IMAGE_PIXELS", "25000000")),
+            max_image_dimension=int(source.get("PREPROCESS_MAX_IMAGE_DIMENSION", "10000")),
+            pdf_render_dpi=int(source.get("PREPROCESS_PDF_RENDER_DPI", "200")),
+            ocr_timeout_per_page_seconds=float(
+                source.get("PREPROCESS_OCR_TIMEOUT_PAGE_SECONDS", "15.0")
+            ),
+            ocr_timeout_document_seconds=float(
+                source.get("PREPROCESS_OCR_TIMEOUT_DOC_SECONDS", "90.0")
+            ),
+            min_text_layer_chars=int(source.get("PREPROCESS_MIN_TEXT_CHARS", "20")),
+            min_text_layer_words=int(source.get("PREPROCESS_MIN_TEXT_WORDS", "3")),
+        )

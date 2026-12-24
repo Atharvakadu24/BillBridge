@@ -2,6 +2,7 @@ from app.models.client import Client
 from app.models.document import (
     JOB_STATUSES,
     Document,
+    DocumentExtractionResult,
     DocumentPreprocessingResult,
     ExtractionJob,
     OutboxEvent,
@@ -14,6 +15,7 @@ __all__ = [
     "MEMBERSHIP_ROLES",
     "Client",
     "Document",
+    "DocumentExtractionResult",
     "DocumentPreprocessingResult",
     "ExtractionJob",
     "Membership",

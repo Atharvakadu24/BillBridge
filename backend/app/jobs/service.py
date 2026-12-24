@@ -135,6 +135,40 @@ def complete_job(
             raise StaleJobLeaseError("Job is no longer running under this worker's lease.")
 
 
+def advance_job_stage(
+    session_factory: sessionmaker[Session],
+    *,
+    org_id: uuid.UUID,
+    job_id: uuid.UUID,
+    worker_id: str,
+    next_stage: str,
+) -> None:
+    """Advance a claimed running job to the next queued stage if still owned."""
+    now = datetime.now(UTC)
+    with session_scope(session_factory) as session:
+        set_tenant_context(session, org_id)
+        result = session.execute(
+            update(ExtractionJob)
+            .where(
+                ExtractionJob.id == job_id,
+                ExtractionJob.org_id == org_id,
+                ExtractionJob.status == "running",
+                ExtractionJob.locked_by == worker_id,
+            )
+            .values(
+                status="queued",
+                stage=next_stage,
+                attempts=0,
+                run_after=now,
+                locked_at=None,
+                locked_by=None,
+                last_error=None,
+            )
+        )
+        if result.rowcount != 1:
+            raise StaleJobLeaseError("Job is no longer running under this worker's lease.")
+
+
 def fail_job(
     session_factory: sessionmaker[Session],
     *,
@@ -168,7 +202,7 @@ def fail_job(
                 max_seconds=max_backoff_seconds,
             )
             new_status = "queued"
-            new_stage = "queued"
+            new_stage = job.stage
             new_run_after = now + timedelta(seconds=delay)
             new_finished_at = None
         else:

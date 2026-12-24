@@ -264,3 +264,60 @@ class DocumentPreprocessingResult(Base):
         nullable=False,
         server_default=func.now(),
     )
+
+
+class DocumentExtractionResult(Base):
+    """Metadata and storage-artifact references for structured invoice extraction."""
+
+    __tablename__ = "document_extraction_results"
+    __table_args__ = (
+        CheckConstraint("attempt_number > 0", name="attempt_number_positive"),
+        CheckConstraint("status IN ('succeeded', 'failed')", name="valid_status"),
+        CheckConstraint(
+            "length(btrim(raw_artifact_storage_key)) > 0",
+            name="raw_artifact_key_not_blank",
+        ),
+        CheckConstraint("length(btrim(raw_artifact_sha256)) = 64", name="raw_sha256_length"),
+        CheckConstraint(
+            "length(btrim(structured_artifact_storage_key)) > 0",
+            name="structured_artifact_key_not_blank",
+        ),
+        CheckConstraint(
+            "length(btrim(structured_artifact_sha256)) = 64",
+            name="structured_sha256_length",
+        ),
+        ForeignKeyConstraint(
+            ["org_id", "document_id"],
+            ["documents.org_id", "documents.id"],
+            ondelete="CASCADE",
+            name="fk_doc_extract_org_doc_documents",
+        ),
+        UniqueConstraint("org_id", "document_id", name="uq_doc_extract_org_doc"),
+        Index("ix_doc_extract_org_id", "org_id"),
+    )
+
+    id: Mapped[uuid_pk]
+    org_id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), nullable=False)
+    document_id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), nullable=False)
+    job_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("extraction_jobs.id", ondelete="RESTRICT"),
+        nullable=False,
+    )
+    schema_version: Mapped[str] = mapped_column(String(16), nullable=False)
+    provider_name: Mapped[str] = mapped_column(String(64), nullable=False)
+    model_name: Mapped[str] = mapped_column(String(128), nullable=False)
+    status: Mapped[str] = mapped_column(String(24), nullable=False)
+    attempt_number: Mapped[int] = mapped_column(Integer(), nullable=False)
+    raw_artifact_storage_key: Mapped[str] = mapped_column(String(512), nullable=False, unique=True)
+    raw_artifact_sha256: Mapped[str] = mapped_column(CHAR(64), nullable=False)
+    structured_artifact_storage_key: Mapped[str] = mapped_column(
+        String(512), nullable=False, unique=True
+    )
+    structured_artifact_sha256: Mapped[str] = mapped_column(CHAR(64), nullable=False)
+    created_at: Mapped[created_at_col]
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        server_default=func.now(),
+    )

@@ -127,3 +127,55 @@ def test_worker_isolates_handler_exception_and_stops_gracefully(
     worker.request_stop()
     worker.run_forever()
     assert worker.stop_requested is True
+
+
+def test_worker_dead_letters_job_for_unregistered_stage(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    now = datetime.now(UTC)
+    fake_job = ClaimedJob(
+        id=uuid.uuid4(),
+        org_id=uuid.uuid4(),
+        document_id=uuid.uuid4(),
+        status="running",
+        stage="unknown_stage",
+        attempts=1,
+        max_attempts=3,
+        run_after=now,
+        locked_at=now,
+        locked_by="unit-worker-stage",
+        started_at=now,
+    )
+    failed_calls: list[tuple[uuid.UUID, bool, str]] = []
+    completed_calls: list[uuid.UUID] = []
+
+    monkeypatch.setattr("app.worker.runner.recover_expired_jobs", lambda *a, **kw: [])
+    monkeypatch.setattr("app.worker.runner.claim_next_job", lambda *a, **kw: fake_job)
+
+    def _record_fail(*args: object, **kwargs: object) -> str:
+        failed_calls.append(
+            (kwargs["job_id"], kwargs["transient"], str(kwargs["error_message"]))  # type: ignore[arg-type]
+        )
+        return "dead"
+
+    monkeypatch.setattr("app.worker.runner.fail_job", _record_fail)
+    monkeypatch.setattr(
+        "app.worker.runner.complete_job",
+        lambda *a, **kw: completed_calls.append(kw["job_id"]),  # type: ignore[arg-type]
+    )
+
+    class _NoopHandler:
+        def handle(self, job: ClaimedJob) -> str | None:
+            raise AssertionError("Handler should not run for unregistered stage.")
+
+    worker = DocumentWorker(
+        object(),  # type: ignore[arg-type]
+        settings=WorkerSettings(worker_id="unit-worker-stage"),
+        stage_handlers={"queued": _NoopHandler()},
+    )
+    assert worker.run_once() is True
+    assert completed_calls == []
+    assert len(failed_calls) == 1
+    assert failed_calls[0][0] == fake_job.id
+    assert failed_calls[0][1] is False
+    assert "No handler registered" in failed_calls[0][2]

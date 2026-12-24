@@ -8,10 +8,10 @@ This document defines the agreed high-level architecture, component responsibili
 | --- | --- | --- |
 | Local PostgreSQL container (`docker-compose.yml`) | **Configured** | Development database service with named volume, health check, and runtime role init |
 | Frontend (Next.js + TypeScript) | **Planned** | Not yet initialized |
-| Backend API (FastAPI modular monolith) | **Minimal Foundation** | FastAPI app with `GET /health`, SQLAlchemy 2.x + psycopg 3 config/session/tenant helpers |
-| Background Worker (Python) | **Planned** | Not yet initialized |
-| Database schema & migrations (Alembic) | **Phase 2.2 Implemented** | Initial identity/tenancy schema (`organizations`, `users`, `memberships`, `sessions`) + RLS |
-| Storage & AI extraction abstractions | **Planned** | Not yet implemented |
+| Backend API (FastAPI modular monolith) | **Auth, Tenancy, Clients & Upload Implemented** | Auth/CSRF, org listing, client CRUD, document upload intake; GST/invoice review endpoints planned |
+| Background Worker (Python) | **Phase 4.2–4.4.1 Implemented** | `SKIP LOCKED` queue, lease recovery, multi-stage preprocessing/OCR, and extraction foundation |
+| Database schema & migrations (Alembic) | **Migrations 0001–0011 Implemented** | Identity, tenancy, clients, documents, jobs, outbox, preprocessing/extraction results + forced RLS; `invoices` planned |
+| Storage & AI extraction abstractions | **Foundation Implemented** | `LocalStorageBackend` (`StorageBackend`), `ExtractionProvider` + `OllamaExtractionProvider`; cloud object storage and GST/invoice validation planned |
 
 ---
 
@@ -62,7 +62,8 @@ No microservices, Redis, message brokers, or Kubernetes are part of the architec
   - Recovers expired `running` leases via `public.recover_expired_extraction_jobs(integer)` using `FOR UPDATE SKIP LOCKED`.
   - Handles `SIGINT`/`SIGTERM` cleanly and disposes the SQLAlchemy engine on shutdown.
   - **Preprocessing & OCR (`backend/app/preprocessing/`):** `PreprocessingHandler` reads uploaded PDFs/JPGs/PNGs via `StorageBackend`, extracts digital PDF text layers with `pdfplumber` (MIT) and falls back per-page to `pypdfium2` (Apache-2.0/BSD) + `Pillow` (HPND) + local `tesseract` CLI (Apache-2.0, `TESSERACT_CMD`, `TESSERACT_LANG=eng`) when text layers are unusable or for images. Outputs versioned `PreprocessedDocument` JSON (`normalized_top_left_0_1` origin top-left `[0,1]`) as storage artifacts referenced by `document_preprocessing_results` (forced RLS, `SELECT, INSERT, UPDATE` only for `billbridge_app`). Resource limits are enforced via `PREPROCESS_MAX_PDF_PAGES` (`25`), `PREPROCESS_MAX_IMAGE_PIXELS` (`25000000`), `PREPROCESS_MAX_IMAGE_DIMENSION` (`10000`), `PREPROCESS_PDF_RENDER_DPI` (`200`), and OCR timeouts (`15s`/page, `90s`/document).
-- **Limitation / Planned:** Local `tesseract` executable must be installed on the host for OCR pages/images; LLM extraction, GST validation, and invoice creation are not implemented yet.
+  - **Structured Invoice Extraction (`backend/app/extraction/`):** `DocumentWorker` advances completed preprocessing jobs to `stage = 'extraction'` via `advance_job_stage()`. `ExtractionHandler` consumes `DocumentPreprocessingResult`, invokes a replaceable `ExtractionProvider` (`OllamaExtractionProvider` configured by `EXTRACTION_PROVIDER`, `OLLAMA_BASE_URL`, `OLLAMA_MODEL`, `OLLAMA_TIMEOUT_SECONDS`), validates strict `ExtractedInvoiceProposal` (`Decimal` amounts, ISO dates, `extra="forbid"`), and persists raw and structured artifacts separately via `StorageBackend` + `document_extraction_results` (forced RLS, `SELECT, INSERT, UPDATE` only for `billbridge_app`).
+- **Limitation / Planned:** Local `tesseract` (for OCR) and an `ollama` model (for live LLM extraction) must be available on the host; GST validation, invoice approval, and `invoices` creation are not implemented yet.
 
 ### 4. Database, Migrations, Role Separation, and RLS — *Phase 2.2 Implemented (Identity/Tenancy)*
 - **SQLAlchemy 2.x & psycopg 3 (`backend/app/db/`):**
@@ -85,13 +86,13 @@ No microservices, Redis, message brokers, or Kubernetes are part of the architec
   - **Limitations:** `users` (global identity) and `sessions` (user-scoped) are not `org_id`-scoped and do not use `app.org_id` RLS. Authentication endpoints, request-level tenant middleware, and a controlled registration bootstrap (either pre-generating `org_id` and setting `app.org_id` in the registration transaction, or a tightly scoped `SECURITY DEFINER` function) are not yet implemented.
 - **Queueing (Planned):** PostgreSQL-backed job queue (`SELECT ... FOR UPDATE SKIP LOCKED`) will be added in a subsequent milestone.
 
-### 5. File Storage Abstraction — *Planned*
-- Decouples document persistence from the underlying storage backend.
-- Starts with a local filesystem implementation for development and single-node deployments, with a clean interface allowing future object-storage backends without changing domain logic.
+### 5. File Storage Abstraction — *Foundation Implemented*
+- **Implemented (`backend/app/storage/`):** `StorageBackend` protocol and `LocalStorageBackend` with server-generated keys, streaming temp-file + atomic `os.replace`, SHA-256 verification, and `after_rollback` cleanup.
+- **Planned:** Additional object-storage backends behind the existing `StorageBackend` interface.
 
-### 6. AI Extraction Pipeline — *Planned*
-- Encapsulates external LLM/OCR/document-AI calls behind a provider abstraction so models/vendors can be swapped or compared.
-- **Proposal vs. Validation boundary:** The AI provider only *proposes* structured invoice fields (vendor details, GSTIN, invoice number, dates, line items, tax rates, totals) along with confidence/provenance metadata. It never directly approves an invoice or mutates ledger state.
+### 6. AI Extraction Pipeline — *Foundation Implemented (Validation Planned)*
+- **Implemented (`backend/app/extraction/`):** `ExtractionProvider` protocol, `OllamaExtractionProvider`, strict `Decimal`/`date` `ExtractedInvoiceProposal` schemas, and separate raw/structured artifact persistence in `document_extraction_results`.
+- **Proposal vs. Validation boundary (Planned):** Deterministic GST validation, invoice approval, and `invoices` / `invoice_lines` domain persistence are not yet implemented; extracted proposals never approve an invoice or mutate ledger state.
 
 ---
 

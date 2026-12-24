@@ -363,3 +363,43 @@ class PreprocessingSettings:
             min_text_layer_chars=int(source.get("PREPROCESS_MIN_TEXT_CHARS", "20")),
             min_text_layer_words=int(source.get("PREPROCESS_MIN_TEXT_WORDS", "3")),
         )
+
+
+@dataclass(frozen=True)
+class ExtractionSettings:
+    """Centralized structured invoice extraction provider configuration."""
+
+    provider: str = "ollama"
+    ollama_base_url: str = "http://127.0.0.1:11434"
+    ollama_model: str = ""
+    ollama_timeout_seconds: float = 60.0
+
+    def __post_init__(self) -> None:
+        if self.provider not in {"ollama", "none"}:
+            raise ValueError(f"Unsupported EXTRACTION_PROVIDER: {self.provider!r}")
+        if self.ollama_timeout_seconds <= 0:
+            raise ValueError("OLLAMA_TIMEOUT_SECONDS must be positive.")
+        if self.provider == "ollama" and not self.ollama_base_url.startswith(
+            ("http://", "https://")
+        ):
+            raise ValueError("OLLAMA_BASE_URL must start with http:// or https://.")
+
+    @classmethod
+    def from_env(cls, env: Mapping[str, str] | None = None) -> ExtractionSettings:
+        source = os.environ if env is None else env
+        raw_timeout = source.get("OLLAMA_TIMEOUT_SECONDS", "60.0").strip()
+        try:
+            timeout = float(raw_timeout)
+        except ValueError as exc:
+            raise ValueError(
+                f"OLLAMA_TIMEOUT_SECONDS must be a number, got {raw_timeout!r}."
+            ) from exc
+
+        return cls(
+            provider=source.get("EXTRACTION_PROVIDER", "ollama").strip().lower(),
+            ollama_base_url=source.get("OLLAMA_BASE_URL", "http://127.0.0.1:11434")
+            .strip()
+            .rstrip("/"),
+            ollama_model=source.get("OLLAMA_MODEL", "").strip(),
+            ollama_timeout_seconds=timeout,
+        )

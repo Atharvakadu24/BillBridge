@@ -4,14 +4,22 @@ import logging
 import signal
 import threading
 import time
+from collections.abc import Mapping
 from typing import Any
 
 from sqlalchemy.orm import Session, sessionmaker
 
-from app.config import DatabaseSettings, PreprocessingSettings, StorageSettings, WorkerSettings
+from app.config import (
+    DatabaseSettings,
+    ExtractionSettings,
+    PreprocessingSettings,
+    StorageSettings,
+    WorkerSettings,
+)
 from app.db.session import create_db_engine, create_session_factory
 from app.jobs.service import (
     StaleJobLeaseError,
+    advance_job_stage,
     claim_next_job,
     complete_job,
     fail_job,
@@ -33,10 +41,12 @@ class DocumentWorker:
         *,
         settings: WorkerSettings,
         handler: JobHandler | None = None,
+        stage_handlers: Mapping[str, JobHandler] | None = None,
     ) -> None:
         self._session_factory = session_factory
         self._settings = settings
         self._handler = handler
+        self._stage_handlers = dict(stage_handlers) if stage_handlers is not None else None
         self._stop_event = threading.Event()
         self._last_recovery_monotonic = 0.0
 
@@ -81,12 +91,29 @@ class DocumentWorker:
                 extra={"worker_id": self.worker_id, "error_type": type(exc).__name__},
             )
 
-        # Never claim or falsely mark jobs succeeded when no extraction handler is registered.
-        if self._handler is None:
+        # Never claim or falsely mark jobs succeeded when no handler is registered.
+        if self._handler is None and not self._stage_handlers:
             return False
 
         job = claim_next_job(self._session_factory, worker_id=self.worker_id)
         if job is None:
+            return False
+
+        active_handler: JobHandler | None
+        if self._stage_handlers is not None:
+            active_handler = self._stage_handlers.get(job.stage)
+            if active_handler is None:
+                self._safe_fail(
+                    job.org_id,
+                    job.id,
+                    PermanentJobError(f"No handler registered for stage {job.stage!r}."),
+                    transient=False,
+                )
+                return True
+        else:
+            active_handler = self._handler
+
+        if active_handler is None:
             return False
 
         logger.info(
@@ -95,13 +122,14 @@ class DocumentWorker:
                 "worker_id": self.worker_id,
                 "job_id": str(job.id),
                 "org_id": str(job.org_id),
+                "stage": job.stage,
                 "attempt": job.attempts,
             },
         )
 
         # Handler runs strictly outside any open DB transaction or checked-out connection.
         try:
-            model_used = self._handler.handle(job)
+            model_used = active_handler.handle(job)
         except StaleJobLeaseError:
             logger.warning(
                 "Skipped persistence because job lease was lost.",
@@ -116,17 +144,30 @@ class DocumentWorker:
             return True
 
         try:
-            complete_job(
-                self._session_factory,
-                org_id=job.org_id,
-                job_id=job.id,
-                worker_id=self.worker_id,
-                model_used=model_used,
-            )
-            logger.info(
-                "Completed extraction job.",
-                extra={"worker_id": self.worker_id, "job_id": str(job.id)},
-            )
+            if self._stage_handlers is not None and job.stage in {"queued", "preprocessing"}:
+                advance_job_stage(
+                    self._session_factory,
+                    org_id=job.org_id,
+                    job_id=job.id,
+                    worker_id=self.worker_id,
+                    next_stage="extraction",
+                )
+                logger.info(
+                    "Advanced job to extraction stage.",
+                    extra={"worker_id": self.worker_id, "job_id": str(job.id)},
+                )
+            else:
+                complete_job(
+                    self._session_factory,
+                    org_id=job.org_id,
+                    job_id=job.id,
+                    worker_id=self.worker_id,
+                    model_used=model_used,
+                )
+                logger.info(
+                    "Completed extraction job.",
+                    extra={"worker_id": self.worker_id, "job_id": str(job.id)},
+                )
         except StaleJobLeaseError:
             logger.warning(
                 "Skipped completion because job lease was lost.",
@@ -196,8 +237,28 @@ class DocumentWorker:
         logger.info("Worker stopped.", extra={"worker_id": self.worker_id})
 
 
+def build_extraction_provider(extraction_settings: ExtractionSettings) -> Any:
+    """Construct the configured ExtractionProvider without contacting external services."""
+    from app.extraction.ollama import OllamaExtractionProvider
+    from app.extraction.provider import TransientExtractionError
+
+    if extraction_settings.provider == "ollama":
+        return OllamaExtractionProvider(
+            base_url=extraction_settings.ollama_base_url,
+            model_name=extraction_settings.ollama_model,
+            timeout_seconds=extraction_settings.ollama_timeout_seconds,
+        )
+
+    class _UnconfiguredProvider:
+        def extract(self, request: Any) -> Any:
+            raise TransientExtractionError("Extraction provider is disabled (none).")
+
+    return _UnconfiguredProvider()
+
+
 def main() -> None:
     """Executable entry point for running the BillBridge background worker."""
+    from app.extraction.handler import ExtractionHandler
     from app.preprocessing.handler import PreprocessingHandler
 
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
@@ -205,6 +266,7 @@ def main() -> None:
     worker_settings = WorkerSettings.from_env()
     storage_settings = StorageSettings.from_env()
     preproc_settings = PreprocessingSettings.from_env()
+    extraction_settings = ExtractionSettings.from_env()
 
     engine = create_db_engine(db_settings.runtime_url, echo=db_settings.sql_echo)
     session_factory = create_session_factory(engine)
@@ -212,13 +274,29 @@ def main() -> None:
         root_dir=storage_settings.local_storage_root,
         max_size_bytes=storage_settings.max_upload_size_bytes,
     )
-    handler = PreprocessingHandler(
+    preproc_handler = PreprocessingHandler(
         session_factory,
         storage=storage,
         settings=preproc_settings,
         lease_timeout_seconds=worker_settings.lease_timeout_seconds,
     )
-    worker = DocumentWorker(session_factory, settings=worker_settings, handler=handler)
+    provider = build_extraction_provider(extraction_settings)
+
+    extraction_handler = ExtractionHandler(
+        session_factory,
+        storage=storage,
+        provider=provider,
+        lease_timeout_seconds=worker_settings.lease_timeout_seconds,
+    )
+    worker = DocumentWorker(
+        session_factory,
+        settings=worker_settings,
+        stage_handlers={
+            "queued": preproc_handler,
+            "preprocessing": preproc_handler,
+            "extraction": extraction_handler,
+        },
+    )
 
     def _handle_signal(_signum: int, _frame: Any) -> None:
         worker.request_stop()

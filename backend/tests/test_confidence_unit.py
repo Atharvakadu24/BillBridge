@@ -327,3 +327,104 @@ def test_routing_hard_gates_block_auto_approval_on_validation_and_evidence_failu
     r8 = evaluate_confidence_and_routing(p4, g1, empty_val)
     assert r8.routing.outcome == "incomplete_or_high_risk"
     assert r8.routing.auto_approval_eligible is False
+
+
+def test_confidence_deduplicates_findings_deterministically_without_mutation() -> None:
+    from app.validation.schemas import (
+        DocumentValidationResultData,
+        ValidationFinding,
+        ValidationSummary,
+    )
+
+    doc_id = uuid.uuid4()
+    proposal = _valid_proposal()
+    grounding = _grounded_for(doc_id)
+
+    def _finding(
+        rule_code: str,
+        field_path: str,
+        severity: str,
+        status: str = "failed",
+    ) -> ValidationFinding:
+        return ValidationFinding(
+            rule_code=rule_code,
+            field_path=field_path,
+            severity=severity,  # type: ignore[arg-type]
+            status=status,  # type: ignore[arg-type]
+            message=f"{rule_code} on {field_path}",
+        )
+
+    # 1. Duplicate identical findings apply penalty only once.
+    dup_identical = [
+        _finding("GSTIN_SUPPLIER_CHECKSUM", "header.supplier_gstin", "error"),
+        _finding("GSTIN_SUPPLIER_CHECKSUM", "header.supplier_gstin", "error"),
+        _finding("GSTIN_SUPPLIER_CHECKSUM", "header.supplier_gstin", "error"),
+    ]
+    g_gstin = FieldGroundingResult(
+        field_path="header.supplier_gstin",
+        proposed_value="29ABCDE1234F1Z5",
+        status="grounded",
+        matched_text="29ABCDE1234F1Z5",
+        page_index=0,
+        bboxes=[_box()],
+        ocr_confidence=0.95,
+        match_method="exact",
+    )
+    res_dup = score_field(g_gstin, dup_identical)
+    assert res_dup.validation_failed_errors == 1
+    assert res_dup.score == Decimal("0.6000")  # 1.0000 - 0.4000 once
+
+    # 2. Same rule and field with different severities preserves strongest penalty (error > warning)
+    #    and is identical in forward or reversed order.
+    mixed_sev = [
+        _finding("GSTIN_SUPPLIER_CHECKSUM", "header.supplier_gstin", "warning"),
+        _finding("GSTIN_SUPPLIER_CHECKSUM", "header.supplier_gstin", "error"),
+        _finding("GSTIN_SUPPLIER_CHECKSUM", "header.supplier_gstin", "info"),
+    ]
+    res_fwd = score_field(g_gstin, mixed_sev)
+    res_rev = score_field(g_gstin, list(reversed(mixed_sev)))
+    assert res_fwd == res_rev
+    assert res_fwd.validation_failed_errors == 1
+    assert res_fwd.validation_failed_warnings == 0
+    assert res_fwd.score == Decimal("0.6000")
+
+    # 3. Distinct rule codes on the same field both apply.
+    distinct_rules = [
+        _finding("GSTIN_SUPPLIER_FORMAT", "header.supplier_gstin", "warning"),
+        _finding("GSTIN_SUPPLIER_CHECKSUM", "header.supplier_gstin", "error"),
+    ]
+    res_distinct = score_field(g_gstin, distinct_rules)
+    assert res_distinct.validation_failed_errors == 1
+    assert res_distinct.validation_failed_warnings == 1
+    assert res_distinct.score == Decimal("0.4500")  # 1.0000 - 0.4000 - 0.1500
+
+    # 4. Same rule code on different fields applies independently; original findings stay intact.
+    same_rule_diff_fields = [
+        _finding("REQ_FIELD", "header.supplier_name", "warning"),
+        _finding("REQ_FIELD", "header.invoice_number", "warning"),
+        _finding("REQ_FIELD", "header.invoice_number", "warning"),  # duplicate on invoice_number
+    ]
+    val_doc = DocumentValidationResultData(
+        document_id=doc_id,
+        extraction_schema_version="1.0",
+        grounding_schema_version="1.0",
+        findings=same_rule_diff_fields,
+        summary=ValidationSummary(
+            total_checks=3,
+            passed_count=1,
+            failed_error_count=0,
+            failed_warning_count=3,
+            not_evaluated_count=0,
+            overall_status="valid_with_warnings",
+        ),
+    )
+    snap_val = copy.deepcopy(val_doc)
+    out_fwd = evaluate_confidence_and_routing(proposal, grounding, val_doc)
+    val_rev = val_doc.model_copy(update={"findings": list(reversed(same_rule_diff_fields))})
+    out_rev = evaluate_confidence_and_routing(proposal, grounding, val_rev)
+
+    assert out_fwd == out_rev
+    assert val_doc == snap_val
+    by_path = {f.field_path: f for f in out_fwd.field_scores}
+    assert by_path["header.supplier_name"].validation_failed_warnings == 1
+    assert by_path["header.invoice_number"].validation_failed_warnings == 1

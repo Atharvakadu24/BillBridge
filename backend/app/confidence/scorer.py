@@ -34,6 +34,31 @@ _ERROR_PENALTY = Decimal("0.4000")
 _WARNING_PENALTY = Decimal("0.1500")
 _AGREEMENT_PENALTY_FACTOR = Decimal("0.2500")
 
+_STATUS_PRIORITY: dict[str, int] = {"failed": 0, "passed": 1, "not_evaluated": 2}
+_SEVERITY_PRIORITY: dict[str, int] = {"error": 0, "warning": 1, "info": 2}
+
+
+def _deduplicate_findings(findings: list[ValidationFinding]) -> list[ValidationFinding]:
+    """Deduplicate findings by (rule_code, field_path), keeping the strongest outcome."""
+    best_by_key: dict[tuple[str, str], ValidationFinding] = {}
+    for finding in findings:
+        key = (finding.rule_code, finding.field_path)
+        existing = best_by_key.get(key)
+        if existing is None:
+            best_by_key[key] = finding
+            continue
+        candidate_rank = (
+            _STATUS_PRIORITY.get(finding.status, 99),
+            _SEVERITY_PRIORITY.get(finding.severity, 99),
+        )
+        existing_rank = (
+            _STATUS_PRIORITY.get(existing.status, 99),
+            _SEVERITY_PRIORITY.get(existing.severity, 99),
+        )
+        if candidate_rank < existing_rank:
+            best_by_key[key] = finding
+    return [best_by_key[k] for k in sorted(best_by_key)]
+
 
 def _q(val: Decimal) -> Decimal:
     return val.quantize(_SCORE_QUANT, rounding=ROUND_HALF_UP)
@@ -171,8 +196,11 @@ def score_field(
             )
         )
 
-    err_count = sum(1 for f in field_findings if f.status == "failed" and f.severity == "error")
-    warn_count = sum(1 for f in field_findings if f.status == "failed" and f.severity == "warning")
+    deduped_findings = _deduplicate_findings(field_findings)
+    err_count = sum(1 for f in deduped_findings if f.status == "failed" and f.severity == "error")
+    warn_count = sum(
+        1 for f in deduped_findings if f.status == "failed" and f.severity == "warning"
+    )
     val_impact = _ZERO
     if err_count or warn_count:
         val_impact = -_q(

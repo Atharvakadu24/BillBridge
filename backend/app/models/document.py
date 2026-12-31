@@ -386,3 +386,71 @@ class DocumentGroundingResult(Base):
         nullable=False,
         server_default=func.now(),
     )
+
+
+class DocumentValidationResult(Base):
+    """Metadata and storage-artifact reference for deterministic invoice validation."""
+
+    __tablename__ = "document_validation_results"
+    __table_args__ = (
+        CheckConstraint("attempt_number > 0", name="attempt_number_positive"),
+        CheckConstraint(
+            "overall_status IN ('valid', 'valid_with_warnings', 'invalid')",
+            name="valid_overall_status",
+        ),
+        CheckConstraint("total_checks >= 0", name="total_checks_non_negative"),
+        CheckConstraint("passed_count >= 0", name="passed_count_non_negative"),
+        CheckConstraint("failed_error_count >= 0", name="failed_error_count_non_negative"),
+        CheckConstraint("failed_warning_count >= 0", name="failed_warning_count_non_negative"),
+        CheckConstraint("not_evaluated_count >= 0", name="not_evaluated_count_non_negative"),
+        CheckConstraint(
+            "length(btrim(artifact_storage_key)) > 0",
+            name="artifact_key_not_blank",
+        ),
+        CheckConstraint("length(btrim(artifact_sha256)) = 64", name="artifact_sha256_length"),
+        ForeignKeyConstraint(
+            ["org_id", "document_id"],
+            ["documents.org_id", "documents.id"],
+            ondelete="CASCADE",
+            name="fk_doc_valid_org_doc_documents",
+        ),
+        UniqueConstraint("org_id", "document_id", name="uq_doc_valid_org_doc"),
+        Index("ix_doc_valid_org_id", "org_id"),
+    )
+
+    id: Mapped[uuid_pk]
+    org_id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), nullable=False)
+    document_id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), nullable=False)
+    extraction_result_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("document_extraction_results.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    grounding_result_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("document_grounding_results.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    job_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("extraction_jobs.id", ondelete="RESTRICT"),
+        nullable=False,
+    )
+    schema_version: Mapped[str] = mapped_column(String(16), nullable=False)
+    extraction_schema_version: Mapped[str] = mapped_column(String(16), nullable=False)
+    grounding_schema_version: Mapped[str] = mapped_column(String(16), nullable=False)
+    overall_status: Mapped[str] = mapped_column(String(24), nullable=False)
+    total_checks: Mapped[int] = mapped_column(Integer(), nullable=False)
+    passed_count: Mapped[int] = mapped_column(Integer(), nullable=False)
+    failed_error_count: Mapped[int] = mapped_column(Integer(), nullable=False)
+    failed_warning_count: Mapped[int] = mapped_column(Integer(), nullable=False)
+    not_evaluated_count: Mapped[int] = mapped_column(Integer(), nullable=False)
+    attempt_number: Mapped[int] = mapped_column(Integer(), nullable=False)
+    artifact_storage_key: Mapped[str] = mapped_column(String(512), nullable=False, unique=True)
+    artifact_sha256: Mapped[str] = mapped_column(CHAR(64), nullable=False)
+    created_at: Mapped[created_at_col]
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        server_default=func.now(),
+    )

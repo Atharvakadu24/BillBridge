@@ -156,6 +156,22 @@ class DocumentWorker:
                     "Advanced job to extraction stage.",
                     extra={"worker_id": self.worker_id, "job_id": str(job.id)},
                 )
+            elif (
+                self._stage_handlers is not None
+                and job.stage == "extraction"
+                and "grounding" in self._stage_handlers
+            ):
+                advance_job_stage(
+                    self._session_factory,
+                    org_id=job.org_id,
+                    job_id=job.id,
+                    worker_id=self.worker_id,
+                    next_stage="grounding",
+                )
+                logger.info(
+                    "Advanced job to grounding stage.",
+                    extra={"worker_id": self.worker_id, "job_id": str(job.id)},
+                )
             else:
                 complete_job(
                     self._session_factory,
@@ -259,6 +275,7 @@ def build_extraction_provider(extraction_settings: ExtractionSettings) -> Any:
 def main() -> None:
     """Executable entry point for running the BillBridge background worker."""
     from app.extraction.handler import ExtractionHandler
+    from app.grounding.handler import GroundingHandler
     from app.preprocessing.handler import PreprocessingHandler
 
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
@@ -288,6 +305,11 @@ def main() -> None:
         provider=provider,
         lease_timeout_seconds=worker_settings.lease_timeout_seconds,
     )
+    grounding_handler = GroundingHandler(
+        session_factory,
+        storage=storage,
+        lease_timeout_seconds=worker_settings.lease_timeout_seconds,
+    )
     worker = DocumentWorker(
         session_factory,
         settings=worker_settings,
@@ -295,6 +317,7 @@ def main() -> None:
             "queued": preproc_handler,
             "preprocessing": preproc_handler,
             "extraction": extraction_handler,
+            "grounding": grounding_handler,
         },
     )
 

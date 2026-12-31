@@ -321,3 +321,68 @@ class DocumentExtractionResult(Base):
         nullable=False,
         server_default=func.now(),
     )
+
+
+class DocumentGroundingResult(Base):
+    """Metadata and storage-artifact reference for field-level OCR grounding evidence."""
+
+    __tablename__ = "document_grounding_results"
+    __table_args__ = (
+        CheckConstraint("attempt_number > 0", name="attempt_number_positive"),
+        CheckConstraint("status IN ('succeeded', 'failed')", name="valid_status"),
+        CheckConstraint("total_fields >= 0", name="total_fields_non_negative"),
+        CheckConstraint("grounded_count >= 0", name="grounded_count_non_negative"),
+        CheckConstraint("ambiguous_count >= 0", name="ambiguous_count_non_negative"),
+        CheckConstraint("ungrounded_count >= 0", name="ungrounded_count_non_negative"),
+        CheckConstraint("missing_count >= 0", name="missing_count_non_negative"),
+        CheckConstraint(
+            "length(btrim(artifact_storage_key)) > 0",
+            name="artifact_key_not_blank",
+        ),
+        CheckConstraint("length(btrim(artifact_sha256)) = 64", name="artifact_sha256_length"),
+        ForeignKeyConstraint(
+            ["org_id", "document_id"],
+            ["documents.org_id", "documents.id"],
+            ondelete="CASCADE",
+            name="fk_doc_ground_org_doc_documents",
+        ),
+        UniqueConstraint("org_id", "document_id", name="uq_doc_ground_org_doc"),
+        Index("ix_doc_ground_org_id", "org_id"),
+    )
+
+    id: Mapped[uuid_pk]
+    org_id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), nullable=False)
+    document_id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), nullable=False)
+    extraction_result_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("document_extraction_results.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    preprocessing_result_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("document_preprocessing_results.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    job_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("extraction_jobs.id", ondelete="RESTRICT"),
+        nullable=False,
+    )
+    schema_version: Mapped[str] = mapped_column(String(16), nullable=False)
+    extraction_schema_version: Mapped[str] = mapped_column(String(16), nullable=False)
+    preprocessing_schema_version: Mapped[str] = mapped_column(String(16), nullable=False)
+    status: Mapped[str] = mapped_column(String(24), nullable=False)
+    attempt_number: Mapped[int] = mapped_column(Integer(), nullable=False)
+    total_fields: Mapped[int] = mapped_column(Integer(), nullable=False)
+    grounded_count: Mapped[int] = mapped_column(Integer(), nullable=False)
+    ambiguous_count: Mapped[int] = mapped_column(Integer(), nullable=False)
+    ungrounded_count: Mapped[int] = mapped_column(Integer(), nullable=False)
+    missing_count: Mapped[int] = mapped_column(Integer(), nullable=False)
+    artifact_storage_key: Mapped[str] = mapped_column(String(512), nullable=False, unique=True)
+    artifact_sha256: Mapped[str] = mapped_column(CHAR(64), nullable=False)
+    created_at: Mapped[created_at_col]
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        server_default=func.now(),
+    )

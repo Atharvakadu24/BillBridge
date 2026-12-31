@@ -2,17 +2,20 @@ from __future__ import annotations
 
 import uuid
 from datetime import datetime
+from decimal import Decimal
 from typing import Any
 
 from sqlalchemy import (
     CHAR,
     BigInteger,
+    Boolean,
     CheckConstraint,
     DateTime,
     ForeignKey,
     ForeignKeyConstraint,
     Index,
     Integer,
+    Numeric,
     String,
     Text,
     UniqueConstraint,
@@ -445,6 +448,87 @@ class DocumentValidationResult(Base):
     failed_error_count: Mapped[int] = mapped_column(Integer(), nullable=False)
     failed_warning_count: Mapped[int] = mapped_column(Integer(), nullable=False)
     not_evaluated_count: Mapped[int] = mapped_column(Integer(), nullable=False)
+    attempt_number: Mapped[int] = mapped_column(Integer(), nullable=False)
+    artifact_storage_key: Mapped[str] = mapped_column(String(512), nullable=False, unique=True)
+    artifact_sha256: Mapped[str] = mapped_column(CHAR(64), nullable=False)
+    created_at: Mapped[created_at_col]
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        server_default=func.now(),
+    )
+
+
+class DocumentConfidenceResult(Base):
+    """Metadata and storage-artifact reference for confidence scoring and review routing."""
+
+    __tablename__ = "document_confidence_results"
+    __table_args__ = (
+        CheckConstraint("attempt_number > 0", name="attempt_number_positive"),
+        CheckConstraint(
+            "routing_outcome IN ("
+            "'auto_approval_eligible', 'manual_review_required', 'incomplete_or_high_risk'"
+            ")",
+            name="valid_routing_outcome",
+        ),
+        CheckConstraint("evaluated_field_count >= 0", name="evaluated_count_non_negative"),
+        CheckConstraint("missing_field_count >= 0", name="missing_count_non_negative"),
+        CheckConstraint(
+            "length(btrim(artifact_storage_key)) > 0",
+            name="artifact_key_not_blank",
+        ),
+        CheckConstraint("length(btrim(artifact_sha256)) = 64", name="artifact_sha256_length"),
+        ForeignKeyConstraint(
+            ["org_id", "document_id"],
+            ["documents.org_id", "documents.id"],
+            ondelete="CASCADE",
+            name="fk_doc_conf_org_doc_documents",
+        ),
+        UniqueConstraint("org_id", "document_id", name="uq_doc_conf_org_doc"),
+        Index("ix_doc_conf_org_id", "org_id"),
+    )
+
+    id: Mapped[uuid_pk]
+    org_id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), nullable=False)
+    document_id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), nullable=False)
+    extraction_result_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("document_extraction_results.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    grounding_result_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("document_grounding_results.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    validation_result_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("document_validation_results.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    job_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("extraction_jobs.id", ondelete="RESTRICT"),
+        nullable=False,
+    )
+    schema_version: Mapped[str] = mapped_column(String(16), nullable=False)
+    routing_policy_version: Mapped[str] = mapped_column(String(16), nullable=False)
+    extraction_schema_version: Mapped[str] = mapped_column(String(16), nullable=False)
+    grounding_schema_version: Mapped[str] = mapped_column(String(16), nullable=False)
+    validation_schema_version: Mapped[str] = mapped_column(String(16), nullable=False)
+    routing_outcome: Mapped[str] = mapped_column(String(32), nullable=False)
+    auto_approval_eligible: Mapped[bool] = mapped_column(Boolean(), nullable=False)
+    evaluated_field_count: Mapped[int] = mapped_column(Integer(), nullable=False)
+    missing_field_count: Mapped[int] = mapped_column(Integer(), nullable=False)
+    mean_field_score: Mapped[Decimal | None] = mapped_column(
+        Numeric(precision=5, scale=4), nullable=True
+    )
+    min_field_score: Mapped[Decimal | None] = mapped_column(
+        Numeric(precision=5, scale=4), nullable=True
+    )
+    required_min_score: Mapped[Decimal | None] = mapped_column(
+        Numeric(precision=5, scale=4), nullable=True
+    )
     attempt_number: Mapped[int] = mapped_column(Integer(), nullable=False)
     artifact_storage_key: Mapped[str] = mapped_column(String(512), nullable=False, unique=True)
     artifact_sha256: Mapped[str] = mapped_column(CHAR(64), nullable=False)

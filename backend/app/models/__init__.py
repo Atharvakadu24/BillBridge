@@ -2,6 +2,7 @@ from app.models.client import Client
 from app.models.document import (
     JOB_STATUSES,
     Document,
+    DocumentConfidenceResult,
     DocumentExtractionResult,
     DocumentGroundingResult,
     DocumentPreprocessingResult,
@@ -17,6 +18,7 @@ __all__ = [
     "MEMBERSHIP_ROLES",
     "Client",
     "Document",
+    "DocumentConfidenceResult",
     "DocumentExtractionResult",
     "DocumentGroundingResult",
     "DocumentPreprocessingResult",

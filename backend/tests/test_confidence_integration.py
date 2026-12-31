@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 from PIL import Image
 from sqlalchemy import Engine, text
-from sqlalchemy.exc import DataError
+from sqlalchemy.exc import DataError, IntegrityError
 from sqlalchemy.orm import Session, sessionmaker
 
 from alembic import command
@@ -403,3 +403,92 @@ def test_confidence_rls_privileges_and_migration_0014_reversibility(
             text("SELECT to_regclass('public.document_confidence_results')")
         ).scalar_one()
         assert exists_after_up == "document_confidence_results"
+
+
+def test_confidence_score_check_constraints_and_migration_0015_reversibility(
+    tmp_path: Path,
+    migration_engine: Engine,
+    runtime_session_factory: sessionmaker[Session],
+    db_settings: DatabaseSettings,
+) -> None:
+    storage = LocalStorageBackend(root_dir=tmp_path, max_size_bytes=5_000_000)
+    org_id, doc_id, _ = _seed_uploaded_document_and_job(
+        migration_engine, storage, payload=_sample_pdf_bytes()
+    )
+
+    worker = DocumentWorker(
+        runtime_session_factory,
+        settings=WorkerSettings(worker_id="conf-bounds-worker"),
+        stage_handlers={
+            "queued": PreprocessingHandler(
+                runtime_session_factory,
+                storage=storage,
+                settings=PreprocessingSettings(),
+                ocr_engine=_DeterministicOcrStub(),
+            ),
+            "extraction": ExtractionHandler(
+                runtime_session_factory,
+                storage=storage,
+                provider=FakeExtractionProvider(proposal=_valid_proposal()),
+            ),
+            "grounding": GroundingHandler(runtime_session_factory, storage=storage),
+            "validation": ValidationHandler(runtime_session_factory, storage=storage),
+            "confidence": ConfidenceHandler(runtime_session_factory, storage=storage),
+        },
+    )
+    for _ in range(5):
+        assert worker.run_once() is True
+
+    # Valid boundaries (0.0000, 1.0000), intermediate (0.5432), and NULLs are accepted.
+    with session_scope(runtime_session_factory) as session:
+        set_tenant_context(session, org_id)
+        row = session.query(DocumentConfidenceResult).filter_by(document_id=doc_id).one()
+        row.mean_field_score = Decimal("0.0000")
+        row.min_field_score = Decimal("1.0000")
+        row.required_min_score = Decimal("0.5432")
+    with session_scope(runtime_session_factory) as session:
+        set_tenant_context(session, org_id)
+        row = session.query(DocumentConfidenceResult).filter_by(document_id=doc_id).one()
+        assert row.mean_field_score == Decimal("0.0000")
+        assert row.min_field_score == Decimal("1.0000")
+        assert row.required_min_score == Decimal("0.5432")
+        row.mean_field_score = None
+        row.min_field_score = None
+        row.required_min_score = None
+
+    # Negative and > 1.0000 values are rejected by PostgreSQL CHECK constraints.
+    for col_name, bad_val in (
+        ("mean_field_score", Decimal("-0.0001")),
+        ("mean_field_score", Decimal("1.0001")),
+        ("min_field_score", Decimal("-0.0001")),
+        ("min_field_score", Decimal("1.0001")),
+        ("required_min_score", Decimal("-0.0001")),
+        ("required_min_score", Decimal("1.0001")),
+    ):
+        with pytest.raises(IntegrityError):
+            with session_scope(runtime_session_factory) as session:
+                set_tenant_context(session, org_id)
+                row = session.query(DocumentConfidenceResult).filter_by(document_id=doc_id).one()
+                setattr(row, col_name, bad_val)
+
+    # Migration 0015 downgrade -> re-upgrade preserves table and re-applies constraints.
+    alembic_cfg = build_alembic_config(db_settings)
+    command.downgrade(alembic_cfg, "0014_doc_confidence_results")
+    with migration_engine.connect() as conn:
+        count_down = conn.execute(
+            text(
+                "SELECT count(*) FROM pg_constraint "
+                "WHERE conname LIKE 'ck_document_confidence_results_%_score_range'"
+            )
+        ).scalar_one()
+        assert count_down == 0
+
+    command.upgrade(alembic_cfg, "head")
+    with migration_engine.connect() as conn:
+        count_up = conn.execute(
+            text(
+                "SELECT count(*) FROM pg_constraint "
+                "WHERE conname LIKE 'ck_document_confidence_results_%_score_range'"
+            )
+        ).scalar_one()
+        assert count_up == 3

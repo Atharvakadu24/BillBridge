@@ -474,6 +474,20 @@ class DocumentConfidenceResult(Base):
         CheckConstraint("evaluated_field_count >= 0", name="evaluated_count_non_negative"),
         CheckConstraint("missing_field_count >= 0", name="missing_count_non_negative"),
         CheckConstraint(
+            "mean_field_score IS NULL OR "
+            "(mean_field_score >= 0.0000 AND mean_field_score <= 1.0000)",
+            name="mean_field_score_range",
+        ),
+        CheckConstraint(
+            "min_field_score IS NULL OR (min_field_score >= 0.0000 AND min_field_score <= 1.0000)",
+            name="min_field_score_range",
+        ),
+        CheckConstraint(
+            "required_min_score IS NULL OR "
+            "(required_min_score >= 0.0000 AND required_min_score <= 1.0000)",
+            name="required_min_score_range",
+        ),
+        CheckConstraint(
             "length(btrim(artifact_storage_key)) > 0",
             name="artifact_key_not_blank",
         ),

@@ -6,6 +6,7 @@ from decimal import Decimal
 
 from sqlalchemy import (
     BigInteger,
+    Boolean,
     CheckConstraint,
     Date,
     DateTime,
@@ -20,6 +21,7 @@ from sqlalchemy import (
     func,
     text,
 )
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.db.base import Base, created_at_col, uuid_pk
@@ -116,6 +118,19 @@ class Invoice(Base):
     )
     approved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
+    has_manual_corrections: Mapped[bool] = mapped_column(
+        Boolean(),
+        nullable=False,
+        default=False,
+        server_default=text("false"),
+    )
+    latest_revalidation_findings: Mapped[list[dict[str, object]] | None] = mapped_column(
+        JSONB(),
+        nullable=True,
+    )
+    revalidated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    revalidated_version: Mapped[int | None] = mapped_column(Integer(), nullable=True)
+
     supplier_name: Mapped[str | None] = mapped_column(String(255), nullable=True)
     supplier_gstin: Mapped[str | None] = mapped_column(String(15), nullable=True)
     buyer_name: Mapped[str | None] = mapped_column(String(255), nullable=True)
@@ -179,4 +194,50 @@ class InvoiceLine(Base):
     igst_amount_paise: Mapped[int | None] = mapped_column(BigInteger(), nullable=True)
     cess_amount_paise: Mapped[int | None] = mapped_column(BigInteger(), nullable=True)
 
+    created_at: Mapped[created_at_col]
+
+
+class InvoiceCorrection(Base):
+    """Append-only audit record for accountant corrections to a canonical Invoice."""
+
+    __tablename__ = "invoice_corrections"
+    __table_args__ = (
+        CheckConstraint("previous_version > 0", name="previous_version_positive"),
+        CheckConstraint("new_version > previous_version", name="new_version_gt_previous"),
+        CheckConstraint(
+            "revalidation_status IN ('valid', 'valid_with_warnings', 'invalid')",
+            name="valid_revalidation_status",
+        ),
+        ForeignKeyConstraint(
+            ["org_id", "invoice_id"],
+            ["invoices.org_id", "invoices.id"],
+            ondelete="CASCADE",
+            name="fk_invoice_corrections_org_invoice_invoices",
+        ),
+        Index("ix_invoice_corrections_org_invoice", "org_id", "invoice_id"),
+    )
+
+    id: Mapped[uuid_pk]
+    org_id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), nullable=False)
+    invoice_id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), nullable=False)
+    corrected_by: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("users.id", ondelete="RESTRICT"),
+        nullable=False,
+    )
+    previous_version: Mapped[int] = mapped_column(Integer(), nullable=False)
+    new_version: Mapped[int] = mapped_column(Integer(), nullable=False)
+    field_changes: Mapped[list[dict[str, object]]] = mapped_column(
+        JSONB(),
+        nullable=False,
+        default=list,
+        server_default=text("'[]'::jsonb"),
+    )
+    line_changes: Mapped[list[dict[str, object]]] = mapped_column(
+        JSONB(),
+        nullable=False,
+        default=list,
+        server_default=text("'[]'::jsonb"),
+    )
+    revalidation_status: Mapped[str] = mapped_column(String(24), nullable=False)
     created_at: Mapped[created_at_col]

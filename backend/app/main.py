@@ -10,6 +10,7 @@ from app.clients.router import router as clients_router
 from app.config import AuthSettings, DatabaseSettings, StorageSettings
 from app.db.session import create_db_engine, create_session_factory
 from app.documents.router import router as documents_router
+from app.invoices.router import router as invoices_router
 from app.organizations.router import router as organizations_router
 from app.storage.local import LocalStorageBackend
 
@@ -49,6 +50,7 @@ app = FastAPI(
 app.include_router(auth_router)
 app.include_router(clients_router)
 app.include_router(documents_router)
+app.include_router(invoices_router)
 app.include_router(organizations_router)
 
 

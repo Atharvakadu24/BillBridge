@@ -12,7 +12,7 @@ from app.models.document import (
     UploadIdempotencyKey,
 )
 from app.models.identity import MEMBERSHIP_ROLES, Membership, Organization, SessionRecord, User
-from app.models.invoice import INVOICE_STATUSES, Invoice, InvoiceLine
+from app.models.invoice import INVOICE_STATUSES, Invoice, InvoiceCorrection, InvoiceLine
 
 __all__ = [
     "INVOICE_STATUSES",
@@ -27,6 +27,7 @@ __all__ = [
     "DocumentValidationResult",
     "ExtractionJob",
     "Invoice",
+    "InvoiceCorrection",
     "InvoiceLine",
     "Membership",
     "Organization",

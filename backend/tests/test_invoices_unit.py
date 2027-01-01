@@ -3,8 +3,10 @@ from __future__ import annotations
 from decimal import Decimal
 
 import pytest
+from pydantic import ValidationError
 
 from app.invoices.money import decimal_to_paise, initial_invoice_status_from_routing
+from app.invoices.schemas import InvoiceCorrectionRequest
 
 pytestmark = pytest.mark.unit
 
@@ -30,3 +32,34 @@ def test_initial_invoice_status_from_routing_never_approves() -> None:
 
     with pytest.raises(ValueError, match="Unsupported routing_outcome"):
         initial_invoice_status_from_routing("approved")
+
+
+def test_invoice_correction_request_rejects_immutable_fields_and_bad_decimals() -> None:
+    with pytest.raises(ValidationError):
+        InvoiceCorrectionRequest.model_validate(
+            {
+                "expected_version": 1,
+                "org_id": "00000000-0000-0000-0000-000000000001",
+            }
+        )
+    with pytest.raises(ValidationError):
+        InvoiceCorrectionRequest.model_validate(
+            {
+                "expected_version": 1,
+                "status": "approved",
+            }
+        )
+    with pytest.raises(ValidationError):
+        InvoiceCorrectionRequest.model_validate(
+            {
+                "expected_version": 0,
+                "supplier_name": "Valid",
+            }
+        )
+    with pytest.raises(ValidationError):
+        InvoiceCorrectionRequest.model_validate(
+            {
+                "expected_version": 1,
+                "grand_total": "1e20",
+            }
+        )

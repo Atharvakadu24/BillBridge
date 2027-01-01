@@ -204,6 +204,22 @@ class DocumentWorker:
                     "Advanced job to confidence stage.",
                     extra={"worker_id": self.worker_id, "job_id": str(job.id)},
                 )
+            elif (
+                self._stage_handlers is not None
+                and job.stage == "confidence"
+                and "invoice" in self._stage_handlers
+            ):
+                advance_job_stage(
+                    self._session_factory,
+                    org_id=job.org_id,
+                    job_id=job.id,
+                    worker_id=self.worker_id,
+                    next_stage="invoice",
+                )
+                logger.info(
+                    "Advanced job to invoice stage.",
+                    extra={"worker_id": self.worker_id, "job_id": str(job.id)},
+                )
             else:
                 complete_job(
                     self._session_factory,
@@ -309,6 +325,7 @@ def main() -> None:
     from app.confidence.handler import ConfidenceHandler
     from app.extraction.handler import ExtractionHandler
     from app.grounding.handler import GroundingHandler
+    from app.invoices.handler import InvoiceMaterializationHandler
     from app.preprocessing.handler import PreprocessingHandler
     from app.validation.handler import ValidationHandler
 
@@ -354,6 +371,11 @@ def main() -> None:
         storage=storage,
         lease_timeout_seconds=worker_settings.lease_timeout_seconds,
     )
+    invoice_handler = InvoiceMaterializationHandler(
+        session_factory,
+        storage=storage,
+        lease_timeout_seconds=worker_settings.lease_timeout_seconds,
+    )
     worker = DocumentWorker(
         session_factory,
         settings=worker_settings,
@@ -364,6 +386,7 @@ def main() -> None:
             "grounding": grounding_handler,
             "validation": validation_handler,
             "confidence": confidence_handler,
+            "invoice": invoice_handler,
         },
     )
 

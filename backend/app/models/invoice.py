@@ -117,6 +117,13 @@ class Invoice(Base):
         nullable=True,
     )
     approved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    rejected_by: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("users.id", ondelete="RESTRICT"),
+        nullable=True,
+    )
+    rejected_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    rejection_reason: Mapped[str | None] = mapped_column(String(1000), nullable=True)
 
     has_manual_corrections: Mapped[bool] = mapped_column(
         Boolean(),
@@ -240,4 +247,41 @@ class InvoiceCorrection(Base):
         server_default=text("'[]'::jsonb"),
     )
     revalidation_status: Mapped[str] = mapped_column(String(24), nullable=False)
+    created_at: Mapped[created_at_col]
+
+
+class InvoiceDecision(Base):
+    """Append-only audit record for explicit human invoice approval or rejection."""
+
+    __tablename__ = "invoice_decisions"
+    __table_args__ = (
+        CheckConstraint("decision IN ('approved', 'rejected')", name="valid_decision"),
+        CheckConstraint("previous_version > 0", name="previous_version_positive"),
+        CheckConstraint("new_version > previous_version", name="new_version_gt_previous"),
+        CheckConstraint(
+            "(decision = 'approved' AND reason IS NULL) OR "
+            "(decision = 'rejected' AND reason IS NOT NULL AND length(btrim(reason)) >= 3)",
+            name="reason_matches_decision",
+        ),
+        ForeignKeyConstraint(
+            ["org_id", "invoice_id"],
+            ["invoices.org_id", "invoices.id"],
+            ondelete="CASCADE",
+            name="fk_invoice_decisions_org_invoice_invoices",
+        ),
+        Index("ix_invoice_decisions_org_invoice", "org_id", "invoice_id"),
+    )
+
+    id: Mapped[uuid_pk]
+    org_id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), nullable=False)
+    invoice_id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), nullable=False)
+    decision: Mapped[str] = mapped_column(String(16), nullable=False)
+    decided_by: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("users.id", ondelete="RESTRICT"),
+        nullable=False,
+    )
+    previous_version: Mapped[int] = mapped_column(Integer(), nullable=False)
+    new_version: Mapped[int] = mapped_column(Integer(), nullable=False)
+    reason: Mapped[str | None] = mapped_column(String(1000), nullable=True)
     created_at: Mapped[created_at_col]

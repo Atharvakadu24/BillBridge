@@ -22,7 +22,7 @@ from app.grounding.schemas import (
 from app.invoices.money import decimal_to_paise
 from app.invoices.schemas import InvoiceLineCorrectionItem
 from app.models.document import DocumentGroundingResult
-from app.models.invoice import Invoice, InvoiceCorrection, InvoiceLine
+from app.models.invoice import Invoice, InvoiceCorrection, InvoiceDecision, InvoiceLine
 from app.storage.base import StorageBackend
 from app.validation.engine import validate_invoice_proposal
 
@@ -36,11 +36,15 @@ class OptimisticLockConflictError(Exception):
 
 
 class InvoiceFinalizedError(Exception):
-    """Raised when attempting to edit an approved or rejected invoice."""
+    """Raised when attempting to edit or decide an already-finalized invoice."""
 
 
 class NoOpCorrectionError(Exception):
     """Raised when a correction request produces no actual field or line-item changes."""
+
+
+class InvoiceNotApprovableError(Exception):
+    """Raised when an invoice fails deterministic approval eligibility checks."""
 
 
 _PAISE_FIELD_MAP: dict[str, str] = {
@@ -139,8 +143,8 @@ def get_invoice_detail(
     *,
     org_id: uuid.UUID,
     invoice_id: uuid.UUID,
-) -> tuple[Invoice, list[InvoiceLine], list[InvoiceCorrection]]:
-    """Retrieve a canonical invoice with ordered lines and correction audit history."""
+) -> tuple[Invoice, list[InvoiceLine], list[InvoiceCorrection], list[InvoiceDecision]]:
+    """Retrieve a canonical invoice with lines, correction history, and decision history."""
     invoice = session.execute(
         select(Invoice).where(Invoice.org_id == org_id, Invoice.id == invoice_id)
     ).scalar_one_or_none()
@@ -168,7 +172,19 @@ def get_invoice_detail(
         .scalars()
         .all()
     )
-    return invoice, lines, corrections
+    decisions = list(
+        session.execute(
+            select(InvoiceDecision)
+            .where(
+                InvoiceDecision.org_id == org_id,
+                InvoiceDecision.invoice_id == invoice.id,
+            )
+            .order_by(InvoiceDecision.new_version.asc(), InvoiceDecision.created_at.asc())
+        )
+        .scalars()
+        .all()
+    )
+    return invoice, lines, corrections, decisions
 
 
 def _build_revalidation_proposal(
@@ -284,7 +300,7 @@ def correct_invoice(
     updates: dict[str, Any],
     line_items: list[InvoiceLineCorrectionItem] | None,
     storage: StorageBackend | None = None,
-) -> tuple[Invoice, list[InvoiceLine], list[InvoiceCorrection]]:
+) -> tuple[Invoice, list[InvoiceLine], list[InvoiceCorrection], list[InvoiceDecision]]:
     """Apply optimistically locked corrections, record audit history, and revalidate."""
     invoice = session.execute(
         select(Invoice).where(Invoice.org_id == org_id, Invoice.id == invoice_id).with_for_update()
@@ -486,4 +502,190 @@ def correct_invoice(
         .scalars()
         .all()
     )
-    return invoice, active_lines, corrections
+    decisions = list(
+        session.execute(
+            select(InvoiceDecision)
+            .where(
+                InvoiceDecision.org_id == org_id,
+                InvoiceDecision.invoice_id == invoice.id,
+            )
+            .order_by(InvoiceDecision.new_version.asc(), InvoiceDecision.created_at.asc())
+        )
+        .scalars()
+        .all()
+    )
+    return invoice, active_lines, corrections, decisions
+
+
+def _load_invoice_for_decision(
+    session: Session,
+    *,
+    org_id: uuid.UUID,
+    invoice_id: uuid.UUID,
+    expected_version: int,
+) -> Invoice:
+    invoice = session.execute(
+        select(Invoice).where(Invoice.org_id == org_id, Invoice.id == invoice_id).with_for_update()
+    ).scalar_one_or_none()
+    if invoice is None:
+        raise InvoiceNotFoundError("Invoice not found.")
+    if invoice.status in {"approved", "rejected"}:
+        raise InvoiceFinalizedError(f"Invoice is already finalized in status {invoice.status!r}.")
+    if invoice.version != expected_version:
+        raise OptimisticLockConflictError(
+            f"Version conflict: expected {expected_version}, current is {invoice.version}."
+        )
+    return invoice
+
+
+def approve_invoice(
+    session: Session,
+    *,
+    org_id: uuid.UUID,
+    invoice_id: uuid.UUID,
+    actor_user_id: uuid.UUID,
+    expected_version: int,
+) -> tuple[Invoice, list[InvoiceLine], list[InvoiceCorrection], list[InvoiceDecision]]:
+    """Explicitly approve a canonical invoice after deterministic eligibility checks."""
+    invoice = _load_invoice_for_decision(
+        session,
+        org_id=org_id,
+        invoice_id=invoice_id,
+        expected_version=expected_version,
+    )
+
+    lines = list(
+        session.execute(
+            select(InvoiceLine)
+            .where(InvoiceLine.org_id == org_id, InvoiceLine.invoice_id == invoice.id)
+            .order_by(InvoiceLine.line_number.asc())
+        )
+        .scalars()
+        .all()
+    )
+
+    # Sufficient canonical data checks.
+    missing_fields: list[str] = []
+    if not invoice.supplier_name or not invoice.supplier_name.strip():
+        missing_fields.append("supplier_name")
+    if not invoice.invoice_number or not invoice.invoice_number.strip():
+        missing_fields.append("invoice_number")
+    if invoice.invoice_date is None:
+        missing_fields.append("invoice_date")
+    if invoice.grand_total_paise is None:
+        missing_fields.append("grand_total_paise")
+    if not lines:
+        missing_fields.append("line_items")
+    if missing_fields:
+        raise InvoiceNotApprovableError(
+            f"Invoice lacks required data for approval: {', '.join(missing_fields)}."
+        )
+
+    # Manual corrections must have current-version revalidation.
+    if invoice.has_manual_corrections and (
+        invoice.revalidated_version != invoice.version or invoice.revalidated_at is None
+    ):
+        raise InvoiceNotApprovableError(
+            "Manually corrected invoice requires current-version revalidation before approval."
+        )
+
+    # Latest validation state must not contain blocking errors.
+    if invoice.validation_status == "invalid":
+        raise InvoiceNotApprovableError(
+            "Invoice cannot be approved while validation_status is 'invalid'."
+        )
+    if invoice.latest_revalidation_findings is not None:
+        blocking = [
+            f
+            for f in invoice.latest_revalidation_findings
+            if f.get("status") == "failed" and f.get("severity") == "error"
+        ]
+        if blocking:
+            raise InvoiceNotApprovableError(
+                "Invoice cannot be approved while revalidation findings contain errors."
+            )
+
+    now = datetime.now(UTC)
+    prev_version = invoice.version
+    new_version = prev_version + 1
+
+    invoice.status = "approved"
+    invoice.approved_by = actor_user_id
+    invoice.approved_at = now
+    invoice.version = new_version
+    invoice.updated_at = now
+
+    decision_row = InvoiceDecision(
+        id=uuid.uuid4(),
+        org_id=org_id,
+        invoice_id=invoice.id,
+        decision="approved",
+        decided_by=actor_user_id,
+        previous_version=prev_version,
+        new_version=new_version,
+        reason=None,
+        created_at=now,
+    )
+    session.add(decision_row)
+    session.flush()
+
+    _, _, corrections, decisions = get_invoice_detail(
+        session,
+        org_id=org_id,
+        invoice_id=invoice.id,
+    )
+    return invoice, lines, corrections, decisions
+
+
+def reject_invoice(
+    session: Session,
+    *,
+    org_id: uuid.UUID,
+    invoice_id: uuid.UUID,
+    actor_user_id: uuid.UUID,
+    expected_version: int,
+    reason: str,
+) -> tuple[Invoice, list[InvoiceLine], list[InvoiceCorrection], list[InvoiceDecision]]:
+    """Explicitly reject a canonical invoice and record an append-only decision."""
+    cleaned_reason = reason.strip()
+    if len(cleaned_reason) < 3:
+        raise ValueError("Rejection reason must contain at least 3 non-whitespace characters.")
+
+    invoice = _load_invoice_for_decision(
+        session,
+        org_id=org_id,
+        invoice_id=invoice_id,
+        expected_version=expected_version,
+    )
+
+    now = datetime.now(UTC)
+    prev_version = invoice.version
+    new_version = prev_version + 1
+
+    invoice.status = "rejected"
+    invoice.rejected_by = actor_user_id
+    invoice.rejected_at = now
+    invoice.rejection_reason = cleaned_reason
+    invoice.version = new_version
+    invoice.updated_at = now
+
+    decision_row = InvoiceDecision(
+        id=uuid.uuid4(),
+        org_id=org_id,
+        invoice_id=invoice.id,
+        decision="rejected",
+        decided_by=actor_user_id,
+        previous_version=prev_version,
+        new_version=new_version,
+        reason=cleaned_reason,
+        created_at=now,
+    )
+    session.add(decision_row)
+    session.flush()
+
+    _, lines, corrections, decisions = get_invoice_detail(
+        session,
+        org_id=org_id,
+        invoice_id=invoice.id,
+    )
+    return invoice, lines, corrections, decisions

@@ -9,23 +9,29 @@ from app.auth.authorization import TenantContext
 from app.auth.dependencies import require_csrf, require_min_role
 from app.auth.sessions import AuthenticatedSession
 from app.invoices.schemas import (
+    InvoiceApproveRequest,
     InvoiceCorrectionRequest,
     InvoiceCorrectionResponse,
+    InvoiceDecisionResponse,
     InvoiceDetailResponse,
     InvoiceLineResponse,
     InvoiceListResponse,
+    InvoiceRejectRequest,
     InvoiceSummaryResponse,
 )
 from app.invoices.service import (
     InvoiceFinalizedError,
+    InvoiceNotApprovableError,
     InvoiceNotFoundError,
     NoOpCorrectionError,
     OptimisticLockConflictError,
+    approve_invoice,
     correct_invoice,
     get_invoice_detail,
     list_invoices,
+    reject_invoice,
 )
-from app.models.invoice import Invoice, InvoiceCorrection, InvoiceLine
+from app.models.invoice import Invoice, InvoiceCorrection, InvoiceDecision, InvoiceLine
 from app.storage.base import StorageBackend
 
 router = APIRouter(prefix="/api/v1/invoices", tags=["invoices"])
@@ -35,6 +41,7 @@ def _to_detail_response(
     invoice: Invoice,
     lines: list[InvoiceLine],
     corrections: list[InvoiceCorrection],
+    decisions: list[InvoiceDecision],
 ) -> InvoiceDetailResponse:
     base = InvoiceDetailResponse.model_validate(
         {
@@ -55,6 +62,9 @@ def _to_detail_response(
             "revalidated_version": invoice.revalidated_version,
             "approved_by": invoice.approved_by,
             "approved_at": invoice.approved_at,
+            "rejected_by": invoice.rejected_by,
+            "rejected_at": invoice.rejected_at,
+            "rejection_reason": invoice.rejection_reason,
             "supplier_name": invoice.supplier_name,
             "supplier_gstin": invoice.supplier_gstin,
             "buyer_name": invoice.buyer_name,
@@ -77,6 +87,7 @@ def _to_detail_response(
             "correction_history": [
                 InvoiceCorrectionResponse.model_validate(c) for c in corrections
             ],
+            "decision_history": [InvoiceDecisionResponse.model_validate(d) for d in decisions],
         }
     )
     return base
@@ -127,7 +138,7 @@ def get_org_invoice(
 ) -> InvoiceDetailResponse:
     """Retrieve canonical invoice details, line items, and correction history."""
     try:
-        invoice, lines, corrections = get_invoice_detail(
+        invoice, lines, corrections, decisions = get_invoice_detail(
             tenant.session,
             org_id=tenant.org_id,
             invoice_id=invoice_id,
@@ -142,7 +153,7 @@ def get_org_invoice(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="Failed to retrieve invoice.",
         ) from exc
-    return _to_detail_response(invoice, lines, corrections)
+    return _to_detail_response(invoice, lines, corrections, decisions)
 
 
 @router.patch(
@@ -166,7 +177,7 @@ def patch_org_invoice(
     storage: StorageBackend | None = getattr(request.app.state, "storage_backend", None)
 
     try:
-        invoice, lines, corrections = correct_invoice(
+        invoice, lines, corrections, decisions = correct_invoice(
             tenant.session,
             org_id=tenant.org_id,
             invoice_id=invoice_id,
@@ -197,4 +208,88 @@ def patch_org_invoice(
             detail="Failed to apply invoice correction.",
         ) from exc
 
-    return _to_detail_response(invoice, lines, corrections)
+    return _to_detail_response(invoice, lines, corrections, decisions)
+
+
+@router.post(
+    "/{invoice_id}/approve",
+    response_model=InvoiceDetailResponse,
+    status_code=status.HTTP_200_OK,
+)
+def approve_org_invoice(
+    invoice_id: uuid.UUID,
+    payload: InvoiceApproveRequest,
+    _csrf: AuthenticatedSession = Depends(require_csrf),  # noqa: B008
+    tenant: TenantContext = Depends(require_min_role("accountant")),  # noqa: B008
+) -> InvoiceDetailResponse:
+    """Explicitly approve a canonical invoice after deterministic eligibility checks."""
+    try:
+        invoice, lines, corrections, decisions = approve_invoice(
+            tenant.session,
+            org_id=tenant.org_id,
+            invoice_id=invoice_id,
+            actor_user_id=tenant.user_id,
+            expected_version=payload.expected_version,
+        )
+    except InvoiceNotFoundError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Invoice not found.",
+        ) from exc
+    except (OptimisticLockConflictError, InvoiceFinalizedError) as exc:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=str(exc),
+        ) from exc
+    except InvoiceNotApprovableError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=str(exc),
+        ) from exc
+    except SQLAlchemyError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Failed to approve invoice.",
+        ) from exc
+
+    return _to_detail_response(invoice, lines, corrections, decisions)
+
+
+@router.post(
+    "/{invoice_id}/reject",
+    response_model=InvoiceDetailResponse,
+    status_code=status.HTTP_200_OK,
+)
+def reject_org_invoice(
+    invoice_id: uuid.UUID,
+    payload: InvoiceRejectRequest,
+    _csrf: AuthenticatedSession = Depends(require_csrf),  # noqa: B008
+    tenant: TenantContext = Depends(require_min_role("accountant")),  # noqa: B008
+) -> InvoiceDetailResponse:
+    """Explicitly reject a canonical invoice with a required non-blank reason."""
+    try:
+        invoice, lines, corrections, decisions = reject_invoice(
+            tenant.session,
+            org_id=tenant.org_id,
+            invoice_id=invoice_id,
+            actor_user_id=tenant.user_id,
+            expected_version=payload.expected_version,
+            reason=payload.reason,
+        )
+    except InvoiceNotFoundError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Invoice not found.",
+        ) from exc
+    except (OptimisticLockConflictError, InvoiceFinalizedError) as exc:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=str(exc),
+        ) from exc
+    except SQLAlchemyError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Failed to reject invoice.",
+        ) from exc
+
+    return _to_detail_response(invoice, lines, corrections, decisions)

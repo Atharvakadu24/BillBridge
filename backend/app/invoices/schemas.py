@@ -5,7 +5,7 @@ from datetime import date, datetime
 from decimal import Decimal
 from typing import Any
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from app.extraction.schemas import BoundedDecimal
 
@@ -77,6 +77,20 @@ class InvoiceListResponse(BaseModel):
     offset: int
 
 
+class InvoiceDecisionResponse(BaseModel):
+    """Append-only audit record for an accountant approval or rejection decision."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    decision: str
+    decided_by: uuid.UUID
+    previous_version: int
+    new_version: int
+    reason: str | None
+    created_at: datetime
+
+
 class InvoiceDetailResponse(BaseModel):
     """Complete canonical invoice detail with lines, pipeline links, and audit history."""
 
@@ -99,6 +113,9 @@ class InvoiceDetailResponse(BaseModel):
     revalidated_version: int | None
     approved_by: uuid.UUID | None
     approved_at: datetime | None
+    rejected_by: uuid.UUID | None
+    rejected_at: datetime | None
+    rejection_reason: str | None
     supplier_name: str | None
     supplier_gstin: str | None
     buyer_name: str | None
@@ -119,6 +136,7 @@ class InvoiceDetailResponse(BaseModel):
     updated_at: datetime
     lines: list[InvoiceLineResponse]
     correction_history: list[InvoiceCorrectionResponse]
+    decision_history: list[InvoiceDecisionResponse]
 
 
 class InvoiceLineCorrectionItem(BaseModel):
@@ -164,3 +182,28 @@ class InvoiceCorrectionRequest(BaseModel):
     currency: str | None = Field(default=None, max_length=8)
 
     line_items: list[InvoiceLineCorrectionItem] | None = Field(default=None, max_length=500)
+
+
+class InvoiceApproveRequest(BaseModel):
+    """Explicit accountant approval request requiring optimistic-locking version."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    expected_version: int = Field(ge=1)
+
+
+class InvoiceRejectRequest(BaseModel):
+    """Explicit accountant rejection request requiring version and non-blank reason."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    expected_version: int = Field(ge=1)
+    reason: str = Field(min_length=3, max_length=1000)
+
+    @field_validator("reason")
+    @classmethod
+    def _validate_reason(cls, value: str) -> str:
+        cleaned = value.strip()
+        if len(cleaned) < 3:
+            raise ValueError("Rejection reason must contain at least 3 non-whitespace characters.")
+        return cleaned

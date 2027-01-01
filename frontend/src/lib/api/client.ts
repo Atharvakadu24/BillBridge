@@ -1,0 +1,243 @@
+import type {
+  ClientCreatePayload,
+  ClientListResponse,
+  ClientResponse,
+  DocumentUploadResponse,
+  InvoiceCorrectionPayload,
+  InvoiceDetail,
+  InvoiceListResponse,
+  LoginResponse,
+  OrganizationListResponse,
+  RegisterResponse,
+} from "./types";
+
+const API_BASE =
+  process.env.NEXT_PUBLIC_API_BASE_URL?.replace(/\/$/, "") ??
+  "http://localhost:8000";
+
+export class ApiError extends Error {
+  status: number;
+  detail: unknown;
+
+  constructor(status: number, message: string, detail: unknown = null) {
+    super(message);
+    this.name = "ApiError";
+    this.status = status;
+    this.detail = detail;
+  }
+}
+
+function readCookie(name: string): string | null {
+  if (typeof document === "undefined") return null;
+  const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const match = new RegExp(`(?:^|; )${escaped}=([^;]*)`).exec(document.cookie);
+  return match ? decodeURIComponent(match[1]) : null;
+}
+
+async function request<T>(
+  path: string,
+  options: {
+    method?: "GET" | "POST" | "PATCH" | "DELETE";
+    orgId?: string | null;
+    body?: unknown;
+    formData?: FormData;
+    headers?: Record<string, string>;
+  } = {}
+): Promise<T> {
+  const method = options.method ?? "GET";
+  const headers: Record<string, string> = {
+    ...(options.headers ?? {}),
+  };
+
+  if (options.orgId) {
+    headers["X-Org-Id"] = options.orgId;
+  }
+
+  if (method !== "GET") {
+    const csrfToken =
+      readCookie("billbridge_csrf") ?? readCookie("csrf_token") ?? "";
+    if (csrfToken) {
+      headers["X-CSRF-Token"] = csrfToken;
+    }
+  }
+
+  let body: BodyInit | undefined;
+  if (options.formData) {
+    body = options.formData;
+  } else if (options.body !== undefined) {
+    headers["Content-Type"] = "application/json";
+    body = JSON.stringify(options.body);
+  }
+
+  const res = await fetch(`${API_BASE}${path}`, {
+    method,
+    credentials: "include",
+    headers,
+    body,
+  });
+
+  if (!res.ok) {
+    let payload: unknown = null;
+    let message = `Request failed (${res.status})`;
+    try {
+      payload = await res.json();
+      if (
+        payload &&
+        typeof payload === "object" &&
+        "detail" in payload &&
+        typeof (payload as { detail: unknown }).detail === "string"
+      ) {
+        message = (payload as { detail: string }).detail;
+      }
+    } catch {
+      // Ignore non-JSON error bodies
+    }
+    throw new ApiError(res.status, message, payload);
+  }
+
+  return (await res.json()) as T;
+}
+
+export const api = {
+  login(email: string, password: string) {
+    return request<LoginResponse>("/api/v1/auth/login", {
+      method: "POST",
+      body: { email, password },
+    });
+  },
+
+  register(payload: {
+    email: string;
+    password: string;
+    organization_name: string;
+    full_name?: string;
+  }) {
+    return request<RegisterResponse>("/api/v1/auth/register", {
+      method: "POST",
+      body: payload,
+    });
+  },
+
+  logout() {
+    return request<{ status: string }>("/api/v1/auth/logout", {
+      method: "POST",
+    });
+  },
+
+  listOrganizations() {
+    return request<OrganizationListResponse>("/api/v1/organizations");
+  },
+
+  listClients(
+    orgId: string,
+    params: { includeArchived?: boolean; limit?: number; offset?: number } = {}
+  ) {
+    const query = new URLSearchParams();
+    if (params.includeArchived) query.set("include_archived", "true");
+    if (params.limit) query.set("limit", String(params.limit));
+    if (params.offset) query.set("offset", String(params.offset));
+    const qs = query.toString();
+    return request<ClientListResponse>(
+      `/api/v1/clients${qs ? `?${qs}` : ""}`,
+      { orgId }
+    );
+  },
+
+  getClient(orgId: string, clientId: string) {
+    return request<ClientResponse>(`/api/v1/clients/${clientId}`, { orgId });
+  },
+
+  createClient(orgId: string, payload: ClientCreatePayload) {
+    return request<ClientResponse>("/api/v1/clients", {
+      method: "POST",
+      orgId,
+      body: payload,
+    });
+  },
+
+  archiveClient(orgId: string, clientId: string) {
+    return request<ClientResponse>(`/api/v1/clients/${clientId}/archive`, {
+      method: "POST",
+      orgId,
+    });
+  },
+
+  uploadDocument(
+    orgId: string,
+    clientId: string,
+    file: File,
+    idempotencyKey: string
+  ) {
+    const formData = new FormData();
+    formData.append("file", file);
+    return request<DocumentUploadResponse>(
+      `/api/v1/clients/${clientId}/documents`,
+      {
+        method: "POST",
+        orgId,
+        formData,
+        headers: {
+          "Idempotency-Key": idempotencyKey,
+        },
+      }
+    );
+  },
+
+  listInvoices(
+    orgId: string,
+    params: {
+      clientId?: string;
+      status?: string;
+      limit?: number;
+      offset?: number;
+    } = {}
+  ) {
+    const query = new URLSearchParams();
+    if (params.clientId) query.set("client_id", params.clientId);
+    if (params.status) query.set("status", params.status);
+    if (params.limit) query.set("limit", String(params.limit));
+    if (params.offset) query.set("offset", String(params.offset));
+    const qs = query.toString();
+    return request<InvoiceListResponse>(
+      `/api/v1/invoices${qs ? `?${qs}` : ""}`,
+      { orgId }
+    );
+  },
+
+  getInvoice(orgId: string, invoiceId: string) {
+    return request<InvoiceDetail>(`/api/v1/invoices/${invoiceId}`, { orgId });
+  },
+
+  correctInvoice(
+    orgId: string,
+    invoiceId: string,
+    payload: InvoiceCorrectionPayload
+  ) {
+    return request<InvoiceDetail>(`/api/v1/invoices/${invoiceId}`, {
+      method: "PATCH",
+      orgId,
+      body: payload,
+    });
+  },
+
+  approveInvoice(orgId: string, invoiceId: string, expectedVersion: number) {
+    return request<InvoiceDetail>(`/api/v1/invoices/${invoiceId}/approve`, {
+      method: "POST",
+      orgId,
+      body: { expected_version: expectedVersion },
+    });
+  },
+
+  rejectInvoice(
+    orgId: string,
+    invoiceId: string,
+    expectedVersion: number,
+    reason: string
+  ) {
+    return request<InvoiceDetail>(`/api/v1/invoices/${invoiceId}/reject`, {
+      method: "POST",
+      orgId,
+      body: { expected_version: expectedVersion, reason },
+    });
+  },
+};

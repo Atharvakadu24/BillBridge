@@ -1,0 +1,107 @@
+@import "tailwindcss";
+
+:root {
+  --bb-forest-950: #0c291e;
+  --bb-forest-900: #113527;
+  --bb-forest-800: #164432;
+  --bb-teal-700: #0f5c48;
+  --bb-teal-600: #137058;
+  --bb-lime-400: #c7f464;
+  --bb-lime-500: #b5e64d;
+
+  --bb-canvas: #fbf9f5;
+  --bb-surface: #ffffff;
+  --bb-surface-muted: #f5f2ea;
+  --bb-border: #e7e4dc;
+  --bb-border-strong: #d5d0c4;
+
+  --bb-ink: #161a17;
+  --bb-ink-secondary: #434943;
+  --bb-ink-muted: #626962;
+
+  --bb-error: #c2362f;
+  --bb-error-bg: #fdf3f2;
+  --bb-error-border: #f1c5c2;
+
+  --bb-warning: #b76f0f;
+  --bb-warning-bg: #fef7ec;
+  --bb-warning-border: #f2d7ae;
+
+  --bb-success: #187a56;
+  --bb-success-bg: #eff8f4;
+  --bb-success-border: #bce2d2;
+}
+
+@theme inline {
+  --font-sans: var(--font-inter), ui-sans-serif, system-ui, sans-serif;
+  --font-serif: var(--font-newsreader), ui-serif, Georgia, serif;
+  --font-mono: var(--font-jetbrains-mono), ui-monospace, SFMono-Regular, monospace;
+}
+
+html,
+body {
+  background-color: var(--bb-canvas);
+  color: var(--bb-ink);
+  font-family: var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+.font-editorial {
+  font-family: var(--font-serif);
+  letter-spacing: -0.02em;
+}
+
+.font-tabular {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Purposeful BillBridge motion primitives */
+@keyframes bb-evidence-pulse {
+  0% {
+    box-shadow: 0 0 0 0 rgba(199, 244, 100, 0.55);
+  }
+  100% {
+    box-shadow: 0 0 0 6px rgba(199, 244, 100, 0);
+  }
+}
+
+@keyframes bb-fade-scale-in {
+  from {
+    opacity: 0;
+    transform: scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+.bb-evidence-ring {
+  animation: bb-evidence-pulse 1.1s cubic-bezier(0.2, 0.8, 0.2, 1) 1;
+}
+
+.bb-dialog-enter {
+  animation: bb-fade-scale-in 160ms cubic-bezier(0.2, 0.8, 0.2, 1) forwards;
+}
+
+.bb-transition-panel {
+  transition:
+    background-color 200ms ease-out,
+    border-color 200ms ease-out,
+    color 160ms ease-out,
+    opacity 160ms ease-out;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .bb-evidence-ring,
+  .bb-dialog-enter {
+    animation: none !important;
+  }
+
+  .bb-transition-panel,
+  * {
+    transition-duration: 0.01ms !important;
+  }
+}

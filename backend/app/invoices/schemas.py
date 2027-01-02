@@ -8,6 +8,7 @@ from typing import Any
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from app.extraction.schemas import BoundedDecimal
+from app.grounding.schemas import FieldGroundingResult, GroundingSummary
 
 
 class InvoiceLineResponse(BaseModel):
@@ -207,3 +208,16 @@ class InvoiceRejectRequest(BaseModel):
         if len(cleaned) < 3:
             raise ValueError("Rejection reason must contain at least 3 non-whitespace characters.")
         return cleaned
+
+
+class InvoiceGroundingResponse(BaseModel):
+    """Normalized field-level grounding evidence for an organization-scoped invoice."""
+
+    invoice_id: uuid.UUID
+    document_id: uuid.UUID
+    grounding_result_id: uuid.UUID
+    schema_version: str
+    extraction_schema_version: str
+    preprocessing_schema_version: str
+    fields: list[FieldGroundingResult]
+    summary: GroundingSummary

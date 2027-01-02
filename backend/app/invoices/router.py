@@ -8,18 +8,22 @@ from sqlalchemy.exc import SQLAlchemyError
 from app.auth.authorization import TenantContext
 from app.auth.dependencies import require_csrf, require_min_role
 from app.auth.sessions import AuthenticatedSession
+from app.documents.router import get_storage_backend
 from app.invoices.schemas import (
     InvoiceApproveRequest,
     InvoiceCorrectionRequest,
     InvoiceCorrectionResponse,
     InvoiceDecisionResponse,
     InvoiceDetailResponse,
+    InvoiceGroundingResponse,
     InvoiceLineResponse,
     InvoiceListResponse,
     InvoiceRejectRequest,
     InvoiceSummaryResponse,
 )
 from app.invoices.service import (
+    GroundingArtifactInvalidError,
+    GroundingArtifactNotFoundError,
     InvoiceFinalizedError,
     InvoiceNotApprovableError,
     InvoiceNotFoundError,
@@ -28,6 +32,7 @@ from app.invoices.service import (
     approve_invoice,
     correct_invoice,
     get_invoice_detail,
+    get_invoice_grounding,
     list_invoices,
     reject_invoice,
 )
@@ -293,3 +298,54 @@ def reject_org_invoice(
         ) from exc
 
     return _to_detail_response(invoice, lines, corrections, decisions)
+
+
+@router.get(
+    "/{invoice_id}/grounding",
+    response_model=InvoiceGroundingResponse,
+    status_code=status.HTTP_200_OK,
+)
+def get_org_invoice_grounding(
+    invoice_id: uuid.UUID,
+    tenant: TenantContext = Depends(require_min_role("viewer")),  # noqa: B008
+    storage: StorageBackend = Depends(get_storage_backend),  # noqa: B008
+) -> InvoiceGroundingResponse:
+    """Retrieve normalized OCR grounding evidence for an organization-scoped invoice."""
+    try:
+        invoice, grounding_row, artifact = get_invoice_grounding(
+            tenant.session,
+            org_id=tenant.org_id,
+            invoice_id=invoice_id,
+            storage=storage,
+        )
+    except InvoiceNotFoundError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Invoice not found.",
+        ) from exc
+    except GroundingArtifactNotFoundError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=str(exc),
+        ) from exc
+    except GroundingArtifactInvalidError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=str(exc),
+        ) from exc
+    except SQLAlchemyError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Failed to retrieve invoice grounding evidence.",
+        ) from exc
+
+    return InvoiceGroundingResponse(
+        invoice_id=invoice.id,
+        document_id=invoice.document_id,
+        grounding_result_id=grounding_row.id,
+        schema_version=artifact.schema_version,
+        extraction_schema_version=artifact.extraction_schema_version,
+        preprocessing_schema_version=artifact.preprocessing_schema_version,
+        fields=artifact.fields,
+        summary=artifact.summary,
+    )

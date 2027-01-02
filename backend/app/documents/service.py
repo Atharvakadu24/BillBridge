@@ -1,17 +1,24 @@
 from __future__ import annotations
 
+import re
 import uuid
 from dataclasses import dataclass
 from pathlib import PurePosixPath, PureWindowsPath
 from typing import BinaryIO
+from urllib.parse import quote
 
-from sqlalchemy import event, select
+from sqlalchemy import and_, event, func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.clients.service import ArchivedClientError, get_client
 from app.models.document import Document, ExtractionJob, OutboxEvent, UploadIdempotencyKey
+from app.models.invoice import Invoice
 from app.storage.base import StorageBackend
+
+
+class DocumentNotFoundError(Exception):
+    """Raised when an active document does not exist in the authorized organization."""
 
 
 class IdempotencyConflictError(Exception):
@@ -209,3 +216,178 @@ def upload_client_document(
         raise
 
     return UploadResult(document=document, job=job, idempotent_replay=False)
+
+
+_PATH_LIKE_RE = re.compile(r"(?:[A-Za-z]:\\|/(?:tmp|var|home|Users|app|orgs)/)\S+")
+
+
+def sanitize_job_error(raw: str | None) -> str | None:
+    """Return a single-line sanitized job failure summary without filesystem paths."""
+    if not raw:
+        return None
+    single_line = " ".join(raw.splitlines()).strip()
+    if not single_line:
+        return None
+    redacted = _PATH_LIKE_RE.sub("[redacted-path]", single_line)
+    if len(redacted) > 300:
+        return f"{redacted[:297]}..."
+    return redacted
+
+
+def build_content_disposition(original_name: str) -> str:
+    """Build a safe inline Content-Disposition header value for the original filename."""
+    cleaned = sanitize_original_filename(original_name)
+    ascii_fallback = "".join(
+        ch if 32 <= ord(ch) < 127 and ch not in {'"', "\\", ";"} else "_" for ch in cleaned
+    ).strip()
+    if not ascii_fallback:
+        ascii_fallback = "document"
+    encoded = quote(cleaned, safe="")
+    return f"inline; filename=\"{ascii_fallback}\"; filename*=UTF-8''{encoded}"
+
+
+@dataclass(frozen=True)
+class DocumentReadRecord:
+    """Combined active document, latest extraction job, and optional invoice ID."""
+
+    document: Document
+    job: ExtractionJob | None
+    invoice_id: uuid.UUID | None
+
+
+def _latest_job_subquery(org_id: uuid.UUID):
+    ranked = (
+        select(
+            ExtractionJob.id.label("job_id"),
+            ExtractionJob.document_id.label("document_id"),
+            func.row_number()
+            .over(
+                partition_by=ExtractionJob.document_id,
+                order_by=(ExtractionJob.created_at.desc(), ExtractionJob.id.desc()),
+            )
+            .label("rn"),
+        )
+        .where(ExtractionJob.org_id == org_id)
+        .subquery()
+    )
+    return ranked
+
+
+def list_documents(
+    session: Session,
+    *,
+    org_id: uuid.UUID,
+    client_id: uuid.UUID | None = None,
+    job_status: str | None = None,
+    limit: int = 50,
+    offset: int = 0,
+) -> list[DocumentReadRecord]:
+    """List active documents in `org_id` with latest job and linked invoice ID."""
+    ranked_jobs = _latest_job_subquery(org_id)
+
+    stmt = (
+        select(Document, ExtractionJob, Invoice.id)
+        .outerjoin(
+            ranked_jobs,
+            and_(
+                ranked_jobs.c.document_id == Document.id,
+                ranked_jobs.c.rn == 1,
+            ),
+        )
+        .outerjoin(
+            ExtractionJob,
+            and_(
+                ExtractionJob.id == ranked_jobs.c.job_id,
+                ExtractionJob.org_id == org_id,
+            ),
+        )
+        .outerjoin(
+            Invoice,
+            and_(
+                Invoice.org_id == Document.org_id,
+                Invoice.document_id == Document.id,
+            ),
+        )
+        .where(
+            Document.org_id == org_id,
+            Document.deleted_at.is_(None),
+        )
+    )
+
+    if client_id is not None:
+        stmt = stmt.where(Document.client_id == client_id)
+    if job_status is not None:
+        stmt = stmt.where(ExtractionJob.status == job_status)
+
+    stmt = stmt.order_by(Document.created_at.desc(), Document.id.desc()).limit(limit).offset(offset)
+
+    rows = session.execute(stmt).all()
+    return [
+        DocumentReadRecord(document=doc, job=job, invoice_id=invoice_id)
+        for doc, job, invoice_id in rows
+    ]
+
+
+def get_document_detail(
+    session: Session,
+    *,
+    org_id: uuid.UUID,
+    document_id: uuid.UUID,
+) -> DocumentReadRecord:
+    """Retrieve a single active document with latest job and optional invoice ID."""
+    ranked_jobs = _latest_job_subquery(org_id)
+
+    row = session.execute(
+        select(Document, ExtractionJob, Invoice.id)
+        .outerjoin(
+            ranked_jobs,
+            and_(
+                ranked_jobs.c.document_id == Document.id,
+                ranked_jobs.c.rn == 1,
+            ),
+        )
+        .outerjoin(
+            ExtractionJob,
+            and_(
+                ExtractionJob.id == ranked_jobs.c.job_id,
+                ExtractionJob.org_id == org_id,
+            ),
+        )
+        .outerjoin(
+            Invoice,
+            and_(
+                Invoice.org_id == Document.org_id,
+                Invoice.document_id == Document.id,
+            ),
+        )
+        .where(
+            Document.org_id == org_id,
+            Document.id == document_id,
+            Document.deleted_at.is_(None),
+        )
+    ).first()
+
+    if row is None:
+        raise DocumentNotFoundError("Document not found.")
+
+    doc, job, invoice_id = row
+    return DocumentReadRecord(document=doc, job=job, invoice_id=invoice_id)
+
+
+def get_active_document(
+    session: Session,
+    *,
+    org_id: uuid.UUID,
+    document_id: uuid.UUID,
+) -> Document:
+    """Retrieve an active (non-deleted) document scoped to `org_id`."""
+    doc = session.execute(
+        select(Document).where(
+            Document.org_id == org_id,
+            Document.id == document_id,
+            Document.deleted_at.is_(None),
+        )
+    ).scalar_one_or_none()
+    if doc is None:
+        raise DocumentNotFoundError("Document not found.")
+    return doc

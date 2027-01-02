@@ -5,6 +5,7 @@ from datetime import UTC, date, datetime
 from decimal import Decimal
 from typing import Any
 
+from pydantic import ValidationError
 from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
@@ -23,7 +24,7 @@ from app.invoices.money import decimal_to_paise
 from app.invoices.schemas import InvoiceLineCorrectionItem
 from app.models.document import DocumentGroundingResult
 from app.models.invoice import Invoice, InvoiceCorrection, InvoiceDecision, InvoiceLine
-from app.storage.base import StorageBackend
+from app.storage.base import StorageBackend, StorageError
 from app.validation.engine import validate_invoice_proposal
 
 
@@ -45,6 +46,14 @@ class NoOpCorrectionError(Exception):
 
 class InvoiceNotApprovableError(Exception):
     """Raised when an invoice fails deterministic approval eligibility checks."""
+
+
+class GroundingArtifactNotFoundError(Exception):
+    """Raised when the grounding record or its stored artifact is unavailable."""
+
+
+class GroundingArtifactInvalidError(Exception):
+    """Raised when the stored grounding artifact fails versioned schema validation."""
 
 
 _PAISE_FIELD_MAP: dict[str, str] = {
@@ -689,3 +698,47 @@ def reject_invoice(
         invoice_id=invoice.id,
     )
     return invoice, lines, corrections, decisions
+
+
+def get_invoice_grounding(
+    session: Session,
+    *,
+    org_id: uuid.UUID,
+    invoice_id: uuid.UUID,
+    storage: StorageBackend,
+) -> tuple[Invoice, DocumentGroundingResult, DocumentGroundingResultData]:
+    """Load and schema-validate the persisted grounding evidence artifact for an invoice."""
+    invoice = session.execute(
+        select(Invoice).where(Invoice.org_id == org_id, Invoice.id == invoice_id)
+    ).scalar_one_or_none()
+    if invoice is None:
+        raise InvoiceNotFoundError("Invoice not found.")
+
+    grounding_row = session.execute(
+        select(DocumentGroundingResult).where(
+            DocumentGroundingResult.org_id == org_id,
+            DocumentGroundingResult.id == invoice.grounding_result_id,
+        )
+    ).scalar_one_or_none()
+    if grounding_row is None:
+        raise GroundingArtifactNotFoundError("Grounding result reference not found.")
+
+    try:
+        with storage.open_read(grounding_row.artifact_storage_key) as stream:
+            raw_bytes = stream.read()
+    except StorageError as exc:
+        raise GroundingArtifactNotFoundError("Grounding evidence artifact is unavailable.") from exc
+
+    try:
+        artifact = DocumentGroundingResultData.model_validate_json(raw_bytes)
+    except (ValidationError, ValueError) as exc:
+        raise GroundingArtifactInvalidError(
+            "Stored grounding artifact failed schema validation."
+        ) from exc
+
+    if artifact.document_id != invoice.document_id:
+        raise GroundingArtifactInvalidError(
+            "Stored grounding artifact document_id does not match invoice."
+        )
+
+    return invoice, grounding_row, artifact

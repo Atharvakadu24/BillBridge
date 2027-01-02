@@ -2,7 +2,16 @@
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
-import { Building2, Plus, Search, X } from "lucide-react";
+import {
+  AlertTriangle,
+  Building2,
+  ChevronLeft,
+  ChevronRight,
+  Plus,
+  RefreshCw,
+  Search,
+  X,
+} from "lucide-react";
 import { SessionGate } from "@/components/auth/SessionGate";
 import { useWorkspace } from "@/components/providers/WorkspaceProvider";
 import {
@@ -16,12 +25,16 @@ import { api, ApiError } from "@/lib/api/client";
 import type { ClientResponse } from "@/lib/api/types";
 import { formatShortDate } from "@/lib/format";
 
+const PAGE_SIZE = 25;
+
 export default function ClientsPage() {
   const { activeOrgId, activeOrg } = useWorkspace();
   const [clients, setClients] = useState<ClientResponse[]>([]);
   const [includeArchived, setIncludeArchived] = useState(false);
   const [search, setSearch] = useState("");
+  const [offset, setOffset] = useState(0);
   const [loading, setLoading] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const requestSeq = useRef(0);
 
   const [createOpen, setCreateOpen] = useState(false);
@@ -38,25 +51,35 @@ export default function ClientsPage() {
     const seq = ++requestSeq.current;
     if (!activeOrgId) {
       setClients([]);
+      setLoadError(null);
       setLoading(false);
       return;
     }
     setLoading(true);
+    setLoadError(null);
     try {
       const res = await api.listClients(activeOrgId, {
         includeArchived,
-        limit: 100,
+        limit: PAGE_SIZE,
+        offset,
       });
       if (seq !== requestSeq.current) return;
       setClients(res.clients);
-    } catch {
+    } catch (err) {
       if (seq !== requestSeq.current) return;
       setClients([]);
+      setLoadError(
+        err instanceof ApiError ? err.message : "Unable to load clients."
+      );
     } finally {
       if (seq === requestSeq.current) {
         setLoading(false);
       }
     }
+  }, [activeOrgId, includeArchived, offset]);
+
+  useEffect(() => {
+    setOffset(0);
   }, [activeOrgId, includeArchived]);
 
   useEffect(() => {
@@ -74,16 +97,42 @@ export default function ClientsPage() {
     );
   }, [clients, search]);
 
+  const hasNextPage = clients.length === PAGE_SIZE;
+  const hasPrevPage = offset > 0;
+
+  const openCreateModal = () => {
+    setCreateError(null);
+    setCreateOpen(true);
+  };
+
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!activeOrgId) return;
+    if (!activeOrgId || creating) return;
     setCreateError(null);
+
+    const normalizedName = name.trim().replace(/\s+/g, " ");
+    const normalizedGstin = gstin.trim().toUpperCase();
+    const normalizedState = stateCode.trim().toUpperCase();
+
+    if (!normalizedName) {
+      setCreateError("Client legal name is required.");
+      return;
+    }
+    if (normalizedGstin && normalizedGstin.length > 15) {
+      setCreateError("GSTIN must be at most 15 characters.");
+      return;
+    }
+    if (normalizedState && normalizedState.length !== 2) {
+      setCreateError("State code must be exactly 2 characters (e.g. 29).");
+      return;
+    }
+
     setCreating(true);
     try {
       await api.createClient(activeOrgId, {
-        name: name.trim(),
-        gstin: gstin.trim() || null,
-        state_code: stateCode.trim() || null,
+        name: normalizedName,
+        gstin: normalizedGstin || null,
+        state_code: normalizedState || null,
       });
       setCreateOpen(false);
       setName("");
@@ -115,7 +164,7 @@ export default function ClientsPage() {
           </p>
         </div>
         {canWrite && (
-          <Button variant="primary" onClick={() => setCreateOpen(true)}>
+          <Button variant="primary" onClick={openCreateModal}>
             <Plus className="h-4 w-4" />
             Add client
           </Button>
@@ -130,7 +179,7 @@ export default function ClientsPage() {
             type="search"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            placeholder="Search client name or GSTIN..."
+            placeholder="Filter loaded clients by name or GSTIN..."
             className="h-9 w-full rounded-[8px] border border-[#E7E4DC] bg-[#FBF9F5] pr-3 pl-9 text-[13px] focus:border-[#0F5C48] focus:bg-white focus:outline-none"
           />
         </div>
@@ -162,76 +211,120 @@ export default function ClientsPage() {
             <Card className="p-8 text-center text-[13.5px] text-[#626962]">
               Loading clients...
             </Card>
-          ) : filtered.length === 0 ? (
-          <EmptyState
-            icon={<Building2 className="h-5 w-5" />}
-            title={
-              search
-                ? "No matching clients"
-                : "No clients registered in this organization"
-            }
-            description={
-              search
-                ? "Try clearing your search query or toggling archived clients."
-                : "Add your first GST entity to begin uploading documents and reviewing invoices."
-            }
-            action={
-              !search && canWrite ? (
-                <Button variant="primary" onClick={() => setCreateOpen(true)}>
-                  <Plus className="h-4 w-4" />
-                  Add first client
+          ) : loadError ? (
+            <EmptyState
+              icon={<AlertTriangle className="h-5 w-5 text-[#B76F0F]" />}
+              title="Unable to load clients"
+              description={loadError}
+              action={
+                <Button variant="secondary" onClick={() => void loadClients()}>
+                  <RefreshCw className="h-4 w-4" />
+                  Retry
                 </Button>
-              ) : undefined
-            }
-          />
-        ) : (
-          <Card className="overflow-hidden">
-            <div className="overflow-x-auto">
-              <table className="w-full border-collapse text-left text-[13px]">
-                <thead>
-                  <tr className="border-b border-[#E7E4DC] bg-[#FBF9F5] text-[11px] font-medium uppercase tracking-[0.06em] text-[#626962]">
-                    <th className="px-4 py-3">Client Name</th>
-                    <th className="px-4 py-3">GSTIN</th>
-                    <th className="px-4 py-3">State Code</th>
-                    <th className="px-4 py-3">Created</th>
-                    <th className="px-4 py-3 text-right">Status</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-[#E7E4DC]">
-                  {filtered.map((client) => (
-                    <tr
-                      key={client.id}
-                      className="hover:bg-[#FBF9F5] bb-transition-panel"
-                    >
-                      <td className="px-4 py-3.5 font-medium text-[#161A17]">
-                        <Link
-                          href={`/clients/${client.id}`}
-                          className="text-[#0F5C48] hover:underline"
-                        >
-                          {client.name}
-                        </Link>
-                      </td>
-                      <td className="font-tabular px-4 py-3.5 text-[#434943]">
-                        {client.gstin || "—"}
-                      </td>
-                      <td className="font-tabular px-4 py-3.5 text-[#434943]">
-                        {client.state_code || "—"}
-                      </td>
-                      <td className="font-tabular px-4 py-3.5 text-[#626962]">
-                        {formatShortDate(client.created_at)}
-                      </td>
-                      <td className="px-4 py-3.5 text-right">
-                        <StatusPill
-                          label={client.archived_at ? "Archived" : "Active"}
-                          tone={client.archived_at ? "neutral" : "success"}
-                        />
-                      </td>
+              }
+            />
+          ) : filtered.length === 0 ? (
+            <EmptyState
+              icon={<Building2 className="h-5 w-5" />}
+              title={
+                search
+                  ? "No matching clients on this page"
+                  : includeArchived
+                    ? "No clients found in this organization"
+                    : "No active clients in this organization"
+              }
+              description={
+                search
+                  ? "Try clearing your search query or navigating pages."
+                  : "Add your first GST entity to begin uploading documents and reviewing invoices."
+              }
+              action={
+                !search && canWrite ? (
+                  <Button variant="primary" onClick={openCreateModal}>
+                    <Plus className="h-4 w-4" />
+                    Add first client
+                  </Button>
+                ) : undefined
+              }
+            />
+          ) : (
+            <Card className="overflow-hidden">
+              <div className="overflow-x-auto">
+                <table className="w-full border-collapse text-left text-[13px]">
+                  <thead>
+                    <tr className="border-b border-[#E7E4DC] bg-[#FBF9F5] text-[11px] font-medium uppercase tracking-[0.06em] text-[#626962]">
+                      <th className="px-4 py-3">Client Name</th>
+                      <th className="px-4 py-3">GSTIN</th>
+                      <th className="px-4 py-3">State Code</th>
+                      <th className="px-4 py-3">Created</th>
+                      <th className="px-4 py-3 text-right">Status</th>
                     </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          </Card>
+                  </thead>
+                  <tbody className="divide-y divide-[#E7E4DC]">
+                    {filtered.map((client) => (
+                      <tr
+                        key={client.id}
+                        className="hover:bg-[#FBF9F5] bb-transition-panel"
+                      >
+                        <td className="px-4 py-3.5 font-medium text-[#161A17]">
+                          <Link
+                            href={`/clients/${client.id}`}
+                            className="text-[#0F5C48] hover:underline"
+                          >
+                            {client.name}
+                          </Link>
+                        </td>
+                        <td className="font-tabular px-4 py-3.5 text-[#434943]">
+                          {client.gstin || "—"}
+                        </td>
+                        <td className="font-tabular px-4 py-3.5 text-[#434943]">
+                          {client.state_code || "—"}
+                        </td>
+                        <td className="font-tabular px-4 py-3.5 text-[#626962]">
+                          {formatShortDate(client.created_at)}
+                        </td>
+                        <td className="px-4 py-3.5 text-right">
+                          <StatusPill
+                            label={client.archived_at ? "Archived" : "Active"}
+                            tone={client.archived_at ? "neutral" : "success"}
+                          />
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+
+              {(hasPrevPage || hasNextPage) && (
+                <div className="flex items-center justify-between border-t border-[#E7E4DC] bg-[#FBF9F5] px-4 py-2.5 text-[12.5px] text-[#626962]">
+                  <span className="font-tabular">
+                    Showing {offset + 1}–{offset + clients.length}
+                  </span>
+                  <div className="flex items-center gap-2">
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      disabled={!hasPrevPage}
+                      onClick={() =>
+                        setOffset((prev) => Math.max(0, prev - PAGE_SIZE))
+                      }
+                    >
+                      <ChevronLeft className="h-3.5 w-3.5" />
+                      Previous
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      disabled={!hasNextPage}
+                      onClick={() => setOffset((prev) => prev + PAGE_SIZE)}
+                    >
+                      Next
+                      <ChevronRight className="h-3.5 w-3.5" />
+                    </Button>
+                  </div>
+                </div>
+              )}
+            </Card>
           )}
         </SessionGate>
       </div>
@@ -261,6 +354,7 @@ export default function ClientsPage() {
                 type="button"
                 onClick={() => setCreateOpen(false)}
                 className="rounded-[6px] p-1 text-[#626962] hover:bg-[#F5F2EA]"
+                aria-label="Close add client modal"
               >
                 <X className="h-4 w-4" />
               </button>
@@ -269,6 +363,7 @@ export default function ClientsPage() {
             <form
               onSubmit={(e) => void handleCreate(e)}
               className="mt-5 space-y-4"
+              noValidate
             >
               <div>
                 <label className="block text-[12px] font-medium text-[#434943]">
@@ -277,6 +372,7 @@ export default function ClientsPage() {
                 <input
                   type="text"
                   required
+                  maxLength={255}
                   value={name}
                   onChange={(e) => setName(e.target.value)}
                   placeholder="Meridian Retail Pvt. Ltd."
@@ -305,7 +401,7 @@ export default function ClientsPage() {
                     type="text"
                     maxLength={2}
                     value={stateCode}
-                    onChange={(e) => setStateCode(e.target.value)}
+                    onChange={(e) => setStateCode(e.target.value.toUpperCase())}
                     placeholder="29"
                     className="font-tabular mt-1.5 w-full rounded-[8px] border border-[#E7E4DC] bg-[#FBF9F5] px-3 py-2 text-[13px] focus:border-[#0F5C48] focus:bg-white focus:outline-none"
                   />
@@ -313,7 +409,10 @@ export default function ClientsPage() {
               </div>
 
               {createError && (
-                <div className="rounded-[8px] border border-[#F1C5C2] bg-[#FDF3F2] px-3 py-2 text-[12.5px] text-[#C2362F]">
+                <div
+                  role="alert"
+                  className="rounded-[8px] border border-[#F1C5C2] bg-[#FDF3F2] px-3 py-2 text-[12.5px] text-[#C2362F]"
+                >
                   {createError}
                 </div>
               )}
@@ -323,6 +422,7 @@ export default function ClientsPage() {
                   type="button"
                   variant="secondary"
                   onClick={() => setCreateOpen(false)}
+                  disabled={creating}
                 >
                   Cancel
                 </Button>

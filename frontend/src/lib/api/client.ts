@@ -12,8 +12,7 @@ import type {
 } from "./types";
 
 const API_BASE =
-  process.env.NEXT_PUBLIC_API_BASE_URL?.replace(/\/$/, "") ??
-  "http://localhost:8000";
+  process.env.NEXT_PUBLIC_API_BASE_URL?.replace(/\/$/, "") ?? "";
 
 export class ApiError extends Error {
   status: number;
@@ -27,11 +26,47 @@ export class ApiError extends Error {
   }
 }
 
+let unauthorizedHandler: (() => void) | null = null;
+
+export function setUnauthorizedHandler(handler: (() => void) | null): void {
+  unauthorizedHandler = handler;
+}
+
 function readCookie(name: string): string | null {
   if (typeof document === "undefined") return null;
   const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   const match = new RegExp(`(?:^|; )${escaped}=([^;]*)`).exec(document.cookie);
   return match ? decodeURIComponent(match[1]) : null;
+}
+
+function extractErrorMessage(payload: unknown, status: number): string {
+  if (payload && typeof payload === "object" && "detail" in payload) {
+    const detail = (payload as { detail: unknown }).detail;
+    if (typeof detail === "string" && detail.trim()) {
+      return detail;
+    }
+    if (
+      detail &&
+      typeof detail === "object" &&
+      !Array.isArray(detail) &&
+      "message" in detail &&
+      typeof (detail as { message: unknown }).message === "string"
+    ) {
+      return (detail as { message: string }).message;
+    }
+    if (Array.isArray(detail) && detail.length > 0) {
+      const first = detail[0];
+      if (
+        first &&
+        typeof first === "object" &&
+        "msg" in first &&
+        typeof (first as { msg: unknown }).msg === "string"
+      ) {
+        return (first as { msg: string }).msg;
+      }
+    }
+  }
+  return `Request failed (${status})`;
 }
 
 async function request<T>(
@@ -42,6 +77,7 @@ async function request<T>(
     body?: unknown;
     formData?: FormData;
     headers?: Record<string, string>;
+    skipUnauthorizedHandler?: boolean;
   } = {}
 ): Promise<T> {
   const method = options.method ?? "GET";
@@ -54,8 +90,7 @@ async function request<T>(
   }
 
   if (method !== "GET") {
-    const csrfToken =
-      readCookie("billbridge_csrf") ?? readCookie("csrf_token") ?? "";
+    const csrfToken = readCookie("billbridge_csrf") ?? "";
     if (csrfToken) {
       headers["X-CSRF-Token"] = csrfToken;
     }
@@ -78,19 +113,14 @@ async function request<T>(
 
   if (!res.ok) {
     let payload: unknown = null;
-    let message = `Request failed (${res.status})`;
     try {
       payload = await res.json();
-      if (
-        payload &&
-        typeof payload === "object" &&
-        "detail" in payload &&
-        typeof (payload as { detail: unknown }).detail === "string"
-      ) {
-        message = (payload as { detail: string }).detail;
-      }
     } catch {
       // Ignore non-JSON error bodies
+    }
+    const message = extractErrorMessage(payload, res.status);
+    if (res.status === 401 && !options.skipUnauthorizedHandler) {
+      unauthorizedHandler?.();
     }
     throw new ApiError(res.status, message, payload);
   }
@@ -103,6 +133,7 @@ export const api = {
     return request<LoginResponse>("/api/v1/auth/login", {
       method: "POST",
       body: { email, password },
+      skipUnauthorizedHandler: true,
     });
   },
 
@@ -115,17 +146,21 @@ export const api = {
     return request<RegisterResponse>("/api/v1/auth/register", {
       method: "POST",
       body: payload,
+      skipUnauthorizedHandler: true,
     });
   },
 
   logout() {
     return request<{ status: string }>("/api/v1/auth/logout", {
       method: "POST",
+      skipUnauthorizedHandler: true,
     });
   },
 
   listOrganizations() {
-    return request<OrganizationListResponse>("/api/v1/organizations");
+    return request<OrganizationListResponse>("/api/v1/organizations", {
+      skipUnauthorizedHandler: true,
+    });
   },
 
   listClients(

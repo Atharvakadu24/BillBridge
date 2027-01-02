@@ -13,10 +13,11 @@ import {
   LogIn,
   LogOut,
   Menu,
+  RefreshCw,
   X,
 } from "lucide-react";
 import { useWorkspace } from "@/components/providers/WorkspaceProvider";
-import { Button, StatusPill } from "@/components/ui/primitives";
+import { Button, ConfirmDialog, StatusPill } from "@/components/ui/primitives";
 import { ApiError } from "@/lib/api/client";
 
 const NAV_ITEMS = [
@@ -25,6 +26,8 @@ const NAV_ITEMS = [
   { href: "/invoices", label: "Invoices", icon: FileText },
   { href: "/documents", label: "Documents", icon: FileStack },
 ];
+
+type AuthMode = "login" | "register";
 
 export function AppShell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
@@ -37,25 +40,85 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     userEmail,
     userName,
     login,
+    register,
     logout,
+    refreshOrganizations,
   } = useWorkspace();
 
   const [collapsed, setCollapsed] = useState(false);
   const [mobileOpen, setMobileOpen] = useState(false);
+
   const [authModalOpen, setAuthModalOpen] = useState(false);
+  const [authMode, setAuthMode] = useState<AuthMode>("login");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
+  const [confirmPassword, setConfirmPassword] = useState("");
+  const [fullName, setFullName] = useState("");
+  const [organizationName, setOrganizationName] = useState("");
   const [authError, setAuthError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
 
-  const handleSignIn = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const [logoutOpen, setLogoutOpen] = useState(false);
+  const [loggingOut, setLoggingOut] = useState(false);
+  const [logoutError, setLogoutError] = useState<string | null>(null);
+
+  const openAuthModal = (mode: AuthMode = "login") => {
+    setAuthMode(mode);
     setAuthError(null);
+    setPassword("");
+    setConfirmPassword("");
+    setAuthModalOpen(true);
+  };
+
+  const handleAuthSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (submitting) return;
+    setAuthError(null);
+
+    const trimmedEmail = email.trim();
+    if (!trimmedEmail || !trimmedEmail.includes("@")) {
+      setAuthError("Enter a valid work email address.");
+      return;
+    }
+
+    if (authMode === "register") {
+      const trimmedOrg = organizationName.trim();
+      if (!trimmedOrg) {
+        setAuthError("Organization name is required.");
+        return;
+      }
+      if (password.length < 8 || password.length > 128) {
+        setAuthError("Password must be between 8 and 128 characters.");
+        return;
+      }
+      if (!password.trim()) {
+        setAuthError("Password cannot be whitespace-only.");
+        return;
+      }
+      if (password !== confirmPassword) {
+        setAuthError("Passwords do not match.");
+        return;
+      }
+    } else if (!password) {
+      setAuthError("Password is required.");
+      return;
+    }
+
     setSubmitting(true);
     try {
-      await login(email, password);
+      if (authMode === "login") {
+        await login(trimmedEmail, password);
+      } else {
+        await register({
+          email: trimmedEmail,
+          password,
+          organization_name: organizationName.trim(),
+          full_name: fullName.trim() || undefined,
+        });
+      }
       setAuthModalOpen(false);
       setPassword("");
+      setConfirmPassword("");
     } catch (err) {
       if (err instanceof ApiError) {
         setAuthError(err.message);
@@ -64,6 +127,24 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       }
     } finally {
       setSubmitting(false);
+    }
+  };
+
+  const handleConfirmLogout = async () => {
+    if (loggingOut) return;
+    setLoggingOut(true);
+    setLogoutError(null);
+    try {
+      await logout();
+      setLogoutOpen(false);
+    } catch (err) {
+      if (err instanceof ApiError) {
+        setLogoutError(err.message);
+      } else {
+        setLogoutError("Logout failed. Please retry while connected to the API.");
+      }
+    } finally {
+      setLoggingOut(false);
     }
   };
 
@@ -87,7 +168,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             <button
               type="button"
               onClick={() => setMobileOpen(false)}
-              className="rounded-[6px] p-1.5 text-[#A7BDB3] hover:bg-[#164432] hover:text-white"
+              className="rounded-[6px] p-1.5 text-[#A7BDB3] hover:bg-[#164432] hover:text-white focus-visible:outline-2 focus-visible:outline-[#C7F464]"
               aria-label="Close navigation"
             >
               <X className="h-4 w-4" />
@@ -96,7 +177,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             <button
               type="button"
               onClick={() => setCollapsed((c) => !c)}
-              className="hidden rounded-[6px] p-1 text-[#A7BDB3] hover:bg-[#164432] hover:text-white lg:inline-flex"
+              className="hidden rounded-[6px] p-1 text-[#A7BDB3] hover:bg-[#164432] hover:text-white focus-visible:outline-2 focus-visible:outline-[#C7F464] lg:inline-flex"
               aria-label={collapsed ? "Expand sidebar" : "Collapse sidebar"}
             >
               {collapsed ? (
@@ -114,7 +195,11 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             <div className="text-[10px] font-medium uppercase tracking-[0.09em] text-[#8AA69A]">
               Organization
             </div>
-            {organizations.length > 0 ? (
+            {authStatus === "loading" ? (
+              <div className="mt-1.5 text-[12px] text-[#A7BDB3]">
+                Checking session...
+              </div>
+            ) : organizations.length > 1 ? (
               <select
                 aria-label="Select active organization"
                 value={activeOrgId ?? ""}
@@ -130,13 +215,32 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                   </option>
                 ))}
               </select>
+            ) : organizations.length === 1 ? (
+              <div className="mt-1.5 flex items-center justify-between gap-2 rounded-[7px] border border-[#1E543E] bg-[#113527] px-2.5 py-1.5 text-[12.5px]">
+                <span className="truncate font-medium text-[#FBF9F5]">
+                  {organizations[0].organization_name}
+                </span>
+                <span className="shrink-0 text-[11px] text-[#C7F464]">
+                  {organizations[0].role}
+                </span>
+              </div>
+            ) : authStatus === "offline" ? (
+              <div className="mt-1.5 flex items-center justify-between gap-2 text-[12px] text-[#F2D7AE]">
+                <span>API unavailable</span>
+                <button
+                  type="button"
+                  onClick={() => void refreshOrganizations()}
+                  className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] text-[#C7F464] hover:bg-[#164432]"
+                >
+                  <RefreshCw className="h-3 w-3" />
+                  Retry
+                </button>
+              </div>
             ) : (
               <div className="mt-1 text-[12px] text-[#A7BDB3]">
                 {authStatus === "authenticated"
                   ? "No organizations"
-                  : authStatus === "offline"
-                    ? "API offline"
-                    : "Not signed in"}
+                  : "Not signed in"}
               </div>
             )}
           </div>
@@ -160,7 +264,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                 key={item.href}
                 href={item.href}
                 onClick={() => isMobile && setMobileOpen(false)}
-                className={`flex items-center gap-3 rounded-[8px] px-2.5 py-2 text-[13.5px] font-medium bb-transition-panel ${
+                className={`flex items-center gap-3 rounded-[8px] px-2.5 py-2 text-[13.5px] font-medium bb-transition-panel focus-visible:outline-2 focus-visible:outline-[#C7F464] ${
                   active
                     ? "bg-[#164432] text-[#FBF9F5]"
                     : "text-[#B8CCC3] hover:bg-[#113527] hover:text-[#FBF9F5]"
@@ -180,16 +284,22 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
         {/* Session Footer */}
         <div className="border-t border-[#164432] p-3">
-          {authStatus === "authenticated" ? (
+          {authStatus === "loading" ? (
+            <div className="rounded-[8px] bg-[#113527] px-2.5 py-2 text-[12px] text-[#A7BDB3]">
+              {!isCompact ? "Validating session..." : "…"}
+            </div>
+          ) : authStatus === "authenticated" ? (
             <div className="flex items-center justify-between gap-2 rounded-[8px] bg-[#113527] px-2.5 py-2">
               <div className="min-w-0">
                 {!isCompact ? (
                   <>
                     <div className="truncate text-[12.5px] font-medium text-[#FBF9F5]">
-                      {userName || userEmail || "Authenticated"}
+                      {userName || userEmail || "Session active"}
                     </div>
                     <div className="truncate text-[11px] text-[#8AA69A]">
-                      {activeOrg ? `Role: ${activeOrg.role}` : "Session active"}
+                      {activeOrg
+                        ? `${activeOrg.organization_name} · ${activeOrg.role}`
+                        : "Authenticated"}
                     </div>
                   </>
                 ) : (
@@ -201,8 +311,11 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               {!isCompact && (
                 <button
                   type="button"
-                  onClick={() => void logout()}
-                  className="rounded-[6px] p-1.5 text-[#A7BDB3] hover:bg-[#164432] hover:text-white"
+                  onClick={() => {
+                    setLogoutError(null);
+                    setLogoutOpen(true);
+                  }}
+                  className="rounded-[6px] p-1.5 text-[#A7BDB3] hover:bg-[#164432] hover:text-white focus-visible:outline-2 focus-visible:outline-[#C7F464]"
                   title="Sign out"
                   aria-label="Sign out"
                 >
@@ -211,14 +324,25 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               )}
             </div>
           ) : (
-            <button
-              type="button"
-              onClick={() => setAuthModalOpen(true)}
-              className="flex w-full items-center justify-center gap-2 rounded-[8px] bg-[#C7F464] px-3 py-2 text-[13px] font-semibold text-[#0C291E] hover:bg-[#B5E64D] bb-transition-panel"
-            >
-              <LogIn className="h-4 w-4 shrink-0" />
-              {!isCompact && <span>Sign in</span>}
-            </button>
+            <div className="space-y-1.5">
+              <button
+                type="button"
+                onClick={() => openAuthModal("login")}
+                className="flex w-full items-center justify-center gap-2 rounded-[8px] bg-[#C7F464] px-3 py-2 text-[13px] font-semibold text-[#0C291E] hover:bg-[#B5E64D] bb-transition-panel focus-visible:outline-2 focus-visible:outline-white"
+              >
+                <LogIn className="h-4 w-4 shrink-0" />
+                {!isCompact && <span>Sign in</span>}
+              </button>
+              {!isCompact && (
+                <button
+                  type="button"
+                  onClick={() => openAuthModal("register")}
+                  className="w-full rounded-[8px] border border-[#1E543E] bg-[#113527] px-3 py-1.5 text-[12px] font-medium text-[#FBF9F5] hover:bg-[#164432] bb-transition-panel"
+                >
+                  Create account
+                </button>
+              )}
+            </div>
           )}
         </div>
       </div>
@@ -268,11 +392,13 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           </div>
           {activeOrg ? (
             <StatusPill label={activeOrg.organization_name} tone="forest" />
+          ) : authStatus === "loading" ? (
+            <span className="text-[12px] text-[#626962]">Checking…</span>
           ) : (
             <Button
               size="sm"
               variant="accent"
-              onClick={() => setAuthModalOpen(true)}
+              onClick={() => openAuthModal("login")}
             >
               Sign in
             </Button>
@@ -282,22 +408,24 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         <main className="flex-1">{children}</main>
       </div>
 
-      {/* Sign In Modal */}
+      {/* Sign In / Register Modal */}
       {authModalOpen && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center bg-[#0C291E]/50 p-4"
           role="dialog"
           aria-modal="true"
-          aria-labelledby="bb-signin-title"
+          aria-labelledby="bb-auth-title"
         >
-          <div className="bb-dialog-enter w-full max-w-sm rounded-[12px] border border-[#E7E4DC] bg-white p-6 shadow-xl">
+          <div className="bb-dialog-enter w-full max-w-md rounded-[12px] border border-[#E7E4DC] bg-white p-6 shadow-xl">
             <div className="flex items-start justify-between">
               <div>
                 <h2
-                  id="bb-signin-title"
+                  id="bb-auth-title"
                   className="font-editorial text-[24px] font-normal text-[#161A17]"
                 >
-                  Sign in to BillBridge
+                  {authMode === "login"
+                    ? "Sign in to BillBridge"
+                    : "Create your BillBridge workspace"}
                 </h2>
                 <p className="mt-1 text-[13px] text-[#626962]">
                   Uses HttpOnly session cookies and CSRF protection.
@@ -307,40 +435,134 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                 type="button"
                 onClick={() => setAuthModalOpen(false)}
                 className="rounded-[6px] p-1 text-[#626962] hover:bg-[#F5F2EA]"
+                aria-label="Close authentication modal"
               >
                 <X className="h-4 w-4" />
               </button>
             </div>
 
-            <form onSubmit={(e) => void handleSignIn(e)} className="mt-5 space-y-4">
+            {/* Mode Switch */}
+            <div className="mt-4 grid grid-cols-2 gap-1 rounded-[8px] border border-[#E7E4DC] bg-[#FBF9F5] p-1">
+              <button
+                type="button"
+                onClick={() => {
+                  setAuthMode("login");
+                  setAuthError(null);
+                }}
+                className={`rounded-[6px] py-1.5 text-[12.5px] font-medium bb-transition-panel ${
+                  authMode === "login"
+                    ? "bg-[#0C291E] text-[#FBF9F5]"
+                    : "text-[#434943] hover:text-[#161A17]"
+                }`}
+              >
+                Sign in
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setAuthMode("register");
+                  setAuthError(null);
+                }}
+                className={`rounded-[6px] py-1.5 text-[12.5px] font-medium bb-transition-panel ${
+                  authMode === "register"
+                    ? "bg-[#0C291E] text-[#FBF9F5]"
+                    : "text-[#434943] hover:text-[#161A17]"
+                }`}
+              >
+                Create account
+              </button>
+            </div>
+
+            <form
+              onSubmit={(e) => void handleAuthSubmit(e)}
+              className="mt-4 space-y-3.5"
+              noValidate
+            >
+              {authMode === "register" && (
+                <>
+                  <div>
+                    <label className="block text-[12px] font-medium text-[#434943]">
+                      Full name (optional)
+                    </label>
+                    <input
+                      type="text"
+                      maxLength={255}
+                      value={fullName}
+                      onChange={(e) => setFullName(e.target.value)}
+                      placeholder="Ananya Mehta"
+                      className="mt-1 w-full rounded-[8px] border border-[#E7E4DC] bg-[#FBF9F5] px-3 py-2 text-[13.5px] focus:border-[#0F5C48] focus:bg-white focus:outline-none"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[12px] font-medium text-[#434943]">
+                      Organization name *
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      maxLength={255}
+                      value={organizationName}
+                      onChange={(e) => setOrganizationName(e.target.value)}
+                      placeholder="Mehta & Co. Chartered Accountants"
+                      className="mt-1 w-full rounded-[8px] border border-[#E7E4DC] bg-[#FBF9F5] px-3 py-2 text-[13.5px] focus:border-[#0F5C48] focus:bg-white focus:outline-none"
+                    />
+                  </div>
+                </>
+              )}
+
               <div>
                 <label className="block text-[12px] font-medium text-[#434943]">
-                  Work email
+                  Work email *
                 </label>
                 <input
                   type="email"
                   required
+                  maxLength={254}
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
                   placeholder="accountant@company.in"
-                  className="mt-1.5 w-full rounded-[8px] border border-[#E7E4DC] bg-[#FBF9F5] px-3 py-2 text-[13.5px] focus:border-[#0F5C48] focus:bg-white focus:outline-none"
+                  className="mt-1 w-full rounded-[8px] border border-[#E7E4DC] bg-[#FBF9F5] px-3 py-2 text-[13.5px] focus:border-[#0F5C48] focus:bg-white focus:outline-none"
                 />
               </div>
+
               <div>
                 <label className="block text-[12px] font-medium text-[#434943]">
-                  Password
+                  Password *
                 </label>
                 <input
                   type="password"
                   required
+                  maxLength={128}
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
-                  className="mt-1.5 w-full rounded-[8px] border border-[#E7E4DC] bg-[#FBF9F5] px-3 py-2 text-[13.5px] focus:border-[#0F5C48] focus:bg-white focus:outline-none"
+                  placeholder={
+                    authMode === "register" ? "At least 8 characters" : ""
+                  }
+                  className="mt-1 w-full rounded-[8px] border border-[#E7E4DC] bg-[#FBF9F5] px-3 py-2 text-[13.5px] focus:border-[#0F5C48] focus:bg-white focus:outline-none"
                 />
               </div>
 
+              {authMode === "register" && (
+                <div>
+                  <label className="block text-[12px] font-medium text-[#434943]">
+                    Confirm password *
+                  </label>
+                  <input
+                    type="password"
+                    required
+                    maxLength={128}
+                    value={confirmPassword}
+                    onChange={(e) => setConfirmPassword(e.target.value)}
+                    className="mt-1 w-full rounded-[8px] border border-[#E7E4DC] bg-[#FBF9F5] px-3 py-2 text-[13.5px] focus:border-[#0F5C48] focus:bg-white focus:outline-none"
+                  />
+                </div>
+              )}
+
               {authError && (
-                <div className="rounded-[8px] border border-[#F1C5C2] bg-[#FDF3F2] px-3 py-2 text-[12.5px] text-[#C2362F]">
+                <div
+                  role="alert"
+                  className="rounded-[8px] border border-[#F1C5C2] bg-[#FDF3F2] px-3 py-2 text-[12.5px] text-[#C2362F]"
+                >
                   {authError}
                 </div>
               )}
@@ -350,17 +572,48 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                   type="button"
                   variant="secondary"
                   onClick={() => setAuthModalOpen(false)}
+                  disabled={submitting}
                 >
                   Cancel
                 </Button>
                 <Button type="submit" variant="primary" disabled={submitting}>
-                  {submitting ? "Signing in..." : "Sign in"}
+                  {submitting
+                    ? authMode === "login"
+                      ? "Signing in..."
+                      : "Creating workspace..."
+                    : authMode === "login"
+                      ? "Sign in"
+                      : "Create account"}
                 </Button>
               </div>
             </form>
           </div>
         </div>
       )}
+
+      {/* Logout Confirmation Dialog */}
+      <ConfirmDialog
+        open={logoutOpen}
+        title="Sign out of BillBridge?"
+        description="Your current database session will be revoked and authentication cookies cleared."
+        confirmLabel="Sign out"
+        confirmVariant="danger"
+        busy={loggingOut}
+        onCancel={() => {
+          setLogoutOpen(false);
+          setLogoutError(null);
+        }}
+        onConfirm={() => void handleConfirmLogout()}
+      >
+        {logoutError && (
+          <div
+            role="alert"
+            className="rounded-[8px] border border-[#F1C5C2] bg-[#FDF3F2] px-3 py-2 text-[12.5px] text-[#C2362F]"
+          >
+            {logoutError}
+          </div>
+        )}
+      </ConfirmDialog>
     </div>
   );
 }

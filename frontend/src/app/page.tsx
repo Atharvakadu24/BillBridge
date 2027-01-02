@@ -3,6 +3,7 @@
 import React, { useEffect, useState } from "react";
 import Link from "next/link";
 import { ArrowRight, FileStack, FileText, ShieldCheck } from "lucide-react";
+import { SessionGate } from "@/components/auth/SessionGate";
 import { useWorkspace } from "@/components/providers/WorkspaceProvider";
 import {
   Button,
@@ -20,15 +21,15 @@ import {
 } from "@/lib/format";
 
 export default function OverviewPage() {
-  const { authStatus, activeOrg, activeOrgId } = useWorkspace();
+  const { activeOrg, activeOrgId } = useWorkspace();
   const [invoices, setInvoices] = useState<InvoiceSummary[]>([]);
   const [clients, setClients] = useState<ClientResponse[]>([]);
   const [loading, setLoading] = useState(false);
 
   useEffect(() => {
+    setInvoices([]);
+    setClients([]);
     if (!activeOrgId) {
-      setInvoices([]);
-      setClients([]);
       return;
     }
     let cancelled = false;
@@ -167,17 +168,16 @@ export default function OverviewPage() {
           </Link>
         </div>
 
-        {authStatus !== "authenticated" || !activeOrgId ? (
-          <EmptyState
-            icon={<ShieldCheck className="h-5 w-5" />}
-            title="Sign in to load your organization ledger"
-            description="BillBridge enforces strict PostgreSQL Row-Level Security per organization. Sign in from the sidebar to inspect live clients, uploaded documents, and invoices."
-          />
-        ) : loading ? (
-          <Card className="p-8 text-center text-[13.5px] text-[#626962]">
-            Loading organization queue...
-          </Card>
-        ) : invoices.length === 0 ? (
+        <SessionGate
+          icon={<ShieldCheck className="h-5 w-5" />}
+          unauthenticatedTitle="Sign in to load your organization ledger"
+          unauthenticatedDescription="BillBridge enforces strict PostgreSQL Row-Level Security per organization. Sign in from the sidebar to inspect live clients, uploaded documents, and invoices."
+        >
+          {loading ? (
+            <Card className="p-8 text-center text-[13.5px] text-[#626962]">
+              Loading organization queue...
+            </Card>
+          ) : invoices.length === 0 ? (
           <EmptyState
             icon={<FileText className="h-5 w-5" />}
             title="No invoices in this organization yet"
@@ -254,7 +254,8 @@ export default function OverviewPage() {
               </table>
             </div>
           </Card>
-        )}
+          )}
+        </SessionGate>
       </section>
     </div>
   );

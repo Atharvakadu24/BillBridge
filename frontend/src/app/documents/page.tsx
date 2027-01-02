@@ -4,6 +4,7 @@ import React, { Suspense, useEffect, useState } from "react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { CheckCircle2, FileStack, UploadCloud } from "lucide-react";
+import { SessionGate } from "@/components/auth/SessionGate";
 import { useWorkspace } from "@/components/providers/WorkspaceProvider";
 import {
   Button,
@@ -29,7 +30,7 @@ const PIPELINE_STAGES = [
 function DocumentsWorkspaceInner() {
   const searchParams = useSearchParams();
   const initialClientId = searchParams.get("client_id") ?? "";
-  const { authStatus, activeOrgId, activeOrg } = useWorkspace();
+  const { activeOrgId, activeOrg } = useWorkspace();
 
   const [clients, setClients] = useState<ClientResponse[]>([]);
   const [selectedClientId, setSelectedClientId] = useState(initialClientId);
@@ -112,29 +113,25 @@ function DocumentsWorkspaceInner() {
         </p>
       </div>
 
-      {authStatus !== "authenticated" || !activeOrgId ? (
-        <div className="mt-6">
-          <EmptyState
-            icon={<FileStack className="h-5 w-5" />}
-            title="Sign in to upload documents"
-            description="Document uploads require an authenticated accountant or owner session and an active organization."
-          />
-        </div>
-      ) : clients.length === 0 ? (
-        <div className="mt-6">
-          <EmptyState
-            icon={<FileStack className="h-5 w-5" />}
-            title="Create a client before uploading documents"
-            description="Every uploaded document is scoped to an active client inside your organization."
-            action={
-              <Link href="/clients">
-                <Button variant="primary">Go to Clients</Button>
-              </Link>
-            }
-          />
-        </div>
-      ) : (
-        <div className="mt-6 grid gap-6 lg:grid-cols-12">
+      <div className="mt-6">
+        <SessionGate
+          icon={<FileStack className="h-5 w-5" />}
+          unauthenticatedTitle="Sign in to upload documents"
+          unauthenticatedDescription="Document uploads require an authenticated accountant or owner session and an active organization."
+        >
+          {clients.length === 0 ? (
+            <EmptyState
+              icon={<FileStack className="h-5 w-5" />}
+              title="Create a client before uploading documents"
+              description="Every uploaded document is scoped to an active client inside your organization."
+              action={
+                <Link href="/clients">
+                  <Button variant="primary">Go to Clients</Button>
+                </Link>
+              }
+            />
+          ) : (
+            <div className="grid gap-6 lg:grid-cols-12">
           {/* Upload Form */}
           <Card className="p-5 lg:col-span-5">
             <Eyebrow>New Intake</Eyebrow>
@@ -277,8 +274,10 @@ function DocumentsWorkspaceInner() {
               </Card>
             )}
           </div>
-        </div>
-      )}
+            </div>
+          )}
+        </SessionGate>
+      </div>
     </div>
   );
 }

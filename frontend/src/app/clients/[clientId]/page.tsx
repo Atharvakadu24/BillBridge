@@ -1,9 +1,10 @@
 "use client";
 
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useParams } from "next/navigation";
 import { ArrowLeft, Archive, FileStack, FileText } from "lucide-react";
+import { SessionGate } from "@/components/auth/SessionGate";
 import { useWorkspace } from "@/components/providers/WorkspaceProvider";
 import {
   Button,
@@ -31,11 +32,13 @@ export default function ClientDetailPage() {
   const [loading, setLoading] = useState(true);
   const [archiveOpen, setArchiveOpen] = useState(false);
   const [archiving, setArchiving] = useState(false);
+  const requestSeq = useRef(0);
 
   const canWrite =
     activeOrg?.role === "owner" || activeOrg?.role === "accountant";
 
   const loadData = useCallback(async () => {
+    const seq = ++requestSeq.current;
     if (!activeOrgId || !clientId) {
       setLoading(false);
       return;
@@ -46,13 +49,17 @@ export default function ClientDetailPage() {
         api.getClient(activeOrgId, clientId),
         api.listInvoices(activeOrgId, { clientId, limit: 50 }),
       ]);
+      if (seq !== requestSeq.current) return;
       setClient(cli);
       setInvoices(invs.invoices);
     } catch {
+      if (seq !== requestSeq.current) return;
       setClient(null);
       setInvoices([]);
     } finally {
-      setLoading(false);
+      if (seq === requestSeq.current) {
+        setLoading(false);
+      }
     }
   }, [activeOrgId, clientId]);
 
@@ -84,6 +91,10 @@ export default function ClientDetailPage() {
         Back to Clients
       </Link>
 
+      <SessionGate
+        unauthenticatedTitle="Sign in to inspect client details"
+        unauthenticatedDescription="Client records require an authenticated session and an active organization."
+      >
       {loading ? (
         <Card className="mt-5 p-8 text-center text-[13.5px] text-[#626962]">
           Loading client details...
@@ -227,6 +238,7 @@ export default function ClientDetailPage() {
           />
         </>
       )}
+      </SessionGate>
     </div>
   );
 }

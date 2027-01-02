@@ -3,6 +3,7 @@
 import React, { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { FileText, Search } from "lucide-react";
+import { SessionGate } from "@/components/auth/SessionGate";
 import { useWorkspace } from "@/components/providers/WorkspaceProvider";
 import {
   Button,
@@ -27,7 +28,7 @@ const STATUS_TABS = [
 ] as const;
 
 export default function InvoicesPage() {
-  const { authStatus, activeOrgId } = useWorkspace();
+  const { activeOrgId } = useWorkspace();
   const [invoices, setInvoices] = useState<InvoiceSummary[]>([]);
   const [clients, setClients] = useState<ClientResponse[]>([]);
   const [statusFilter, setStatusFilter] = useState<string>("");
@@ -36,9 +37,9 @@ export default function InvoicesPage() {
   const [loading, setLoading] = useState(false);
 
   useEffect(() => {
+    setInvoices([]);
+    setClients([]);
     if (!activeOrgId) {
-      setInvoices([]);
-      setClients([]);
       return;
     }
     let cancelled = false;
@@ -152,17 +153,16 @@ export default function InvoicesPage() {
       </Card>
 
       <div className="mt-5">
-        {authStatus !== "authenticated" || !activeOrgId ? (
-          <EmptyState
-            icon={<FileText className="h-5 w-5" />}
-            title="Sign in to inspect organization invoices"
-            description="Sign in from the sidebar to review extracted invoices, run revalidation, and record approval decisions."
-          />
-        ) : loading ? (
-          <Card className="p-8 text-center text-[13.5px] text-[#626962]">
-            Loading invoices...
-          </Card>
-        ) : filtered.length === 0 ? (
+        <SessionGate
+          icon={<FileText className="h-5 w-5" />}
+          unauthenticatedTitle="Sign in to inspect organization invoices"
+          unauthenticatedDescription="Sign in from the sidebar to review extracted invoices, run revalidation, and record approval decisions."
+        >
+          {loading ? (
+            <Card className="p-8 text-center text-[13.5px] text-[#626962]">
+              Loading invoices...
+            </Card>
+          ) : filtered.length === 0 ? (
           <EmptyState
             icon={<FileText className="h-5 w-5" />}
             title="No invoices match the current filters"
@@ -238,7 +238,8 @@ export default function InvoicesPage() {
               </table>
             </div>
           </Card>
-        )}
+          )}
+        </SessionGate>
       </div>
     </div>
   );

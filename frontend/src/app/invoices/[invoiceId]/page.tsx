@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useParams } from "next/navigation";
 import {
@@ -16,6 +16,7 @@ import {
   ZoomIn,
   ZoomOut,
 } from "lucide-react";
+import { SessionGate } from "@/components/auth/SessionGate";
 import { useWorkspace } from "@/components/providers/WorkspaceProvider";
 import {
   Button,
@@ -127,8 +128,10 @@ export default function InvoiceReviewWorkspacePage() {
   const [rejectOpen, setRejectOpen] = useState(false);
   const [rejectReason, setRejectReason] = useState("");
   const [deciding, setDeciding] = useState(false);
+  const requestSeq = useRef(0);
 
   const loadInvoice = useCallback(async () => {
+    const seq = ++requestSeq.current;
     if (!activeOrgId || !invoiceId) {
       setInvoice(null);
       setHeader(null);
@@ -141,15 +144,19 @@ export default function InvoiceReviewWorkspacePage() {
     setConflictBanner(null);
     try {
       const detail = await api.getInvoice(activeOrgId, invoiceId);
+      if (seq !== requestSeq.current) return;
       setInvoice(detail);
       setHeader(toEditableHeader(detail));
       setLines(toEditableLines(detail));
     } catch {
+      if (seq !== requestSeq.current) return;
       setInvoice(null);
       setHeader(null);
       setLines([]);
     } finally {
-      setLoading(false);
+      if (seq === requestSeq.current) {
+        setLoading(false);
+      }
     }
   }, [activeOrgId, invoiceId]);
 
@@ -343,10 +350,12 @@ export default function InvoiceReviewWorkspacePage() {
   if (authStatus !== "authenticated" || !activeOrgId) {
     return (
       <div className="mx-auto max-w-[1320px] px-5 py-7 sm:px-8">
-        <EmptyState
-          title="Sign in to open the Invoice Review Workspace"
-          description="Invoice review, revalidation, and approval actions require an authenticated session and active organization."
-        />
+        <SessionGate
+          unauthenticatedTitle="Sign in to open the Invoice Review Workspace"
+          unauthenticatedDescription="Invoice review, revalidation, and approval actions require an authenticated session and active organization."
+        >
+          {null}
+        </SessionGate>
       </div>
     );
   }

@@ -1,8 +1,9 @@
 "use client";
 
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { Building2, Plus, Search, X } from "lucide-react";
+import { SessionGate } from "@/components/auth/SessionGate";
 import { useWorkspace } from "@/components/providers/WorkspaceProvider";
 import {
   Button,
@@ -16,11 +17,12 @@ import type { ClientResponse } from "@/lib/api/types";
 import { formatShortDate } from "@/lib/format";
 
 export default function ClientsPage() {
-  const { authStatus, activeOrgId, activeOrg } = useWorkspace();
+  const { activeOrgId, activeOrg } = useWorkspace();
   const [clients, setClients] = useState<ClientResponse[]>([]);
   const [includeArchived, setIncludeArchived] = useState(false);
   const [search, setSearch] = useState("");
   const [loading, setLoading] = useState(false);
+  const requestSeq = useRef(0);
 
   const [createOpen, setCreateOpen] = useState(false);
   const [name, setName] = useState("");
@@ -33,8 +35,10 @@ export default function ClientsPage() {
     activeOrg?.role === "owner" || activeOrg?.role === "accountant";
 
   const loadClients = useCallback(async () => {
+    const seq = ++requestSeq.current;
     if (!activeOrgId) {
       setClients([]);
+      setLoading(false);
       return;
     }
     setLoading(true);
@@ -43,11 +47,15 @@ export default function ClientsPage() {
         includeArchived,
         limit: 100,
       });
+      if (seq !== requestSeq.current) return;
       setClients(res.clients);
     } catch {
+      if (seq !== requestSeq.current) return;
       setClients([]);
     } finally {
-      setLoading(false);
+      if (seq === requestSeq.current) {
+        setLoading(false);
+      }
     }
   }, [activeOrgId, includeArchived]);
 
@@ -145,17 +153,16 @@ export default function ClientsPage() {
       </Card>
 
       <div className="mt-5">
-        {authStatus !== "authenticated" || !activeOrgId ? (
-          <EmptyState
-            icon={<Building2 className="h-5 w-5" />}
-            title="Sign in to view organization clients"
-            description="Client records are strictly isolated per organization via PostgreSQL Row-Level Security."
-          />
-        ) : loading ? (
-          <Card className="p-8 text-center text-[13.5px] text-[#626962]">
-            Loading clients...
-          </Card>
-        ) : filtered.length === 0 ? (
+        <SessionGate
+          icon={<Building2 className="h-5 w-5" />}
+          unauthenticatedTitle="Sign in to view organization clients"
+          unauthenticatedDescription="Client records are strictly isolated per organization via PostgreSQL Row-Level Security."
+        >
+          {loading ? (
+            <Card className="p-8 text-center text-[13.5px] text-[#626962]">
+              Loading clients...
+            </Card>
+          ) : filtered.length === 0 ? (
           <EmptyState
             icon={<Building2 className="h-5 w-5" />}
             title={
@@ -225,7 +232,8 @@ export default function ClientsPage() {
               </table>
             </div>
           </Card>
-        )}
+          )}
+        </SessionGate>
       </div>
 
       {/* Add Client Modal */}

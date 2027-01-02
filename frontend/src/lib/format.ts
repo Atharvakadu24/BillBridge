@@ -81,11 +81,25 @@ export function getInvoiceStatusPresentation(
   if (status === "rejected") {
     return { label: "Rejected (Final)", tone: "error" };
   }
-  if (routingOutcome === "high_risk_review") {
+  if (
+    status === "high_risk_review" ||
+    routingOutcome === "high_risk_review" ||
+    routingOutcome === "incomplete_or_high_risk"
+  ) {
     return { label: "High-Risk Review", tone: "error" };
   }
-  if (routingOutcome === "auto_approval_eligible") {
+  if (
+    status === "auto_approval_eligible" ||
+    routingOutcome === "auto_approval_eligible"
+  ) {
     return { label: "Auto-Approval Eligible", tone: "lime" };
   }
   return { label: "Needs Review", tone: "warning" };
+}
+
+export function normalizeDecimalInput(value: string): string | null {
+  const trimmed = value.trim();
+  if (!trimmed) return null;
+  if (!/^-?\d+(?:\.\d{1,4})?$/.test(trimmed)) return null;
+  return trimmed;
 }

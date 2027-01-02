@@ -13,10 +13,9 @@ import {
   RefreshCw,
   ShieldAlert,
   Trash2,
-  ZoomIn,
-  ZoomOut,
 } from "lucide-react";
 import { SessionGate } from "@/components/auth/SessionGate";
+import { DocumentEvidenceViewer } from "@/components/invoices/DocumentEvidenceViewer";
 import { useWorkspace } from "@/components/providers/WorkspaceProvider";
 import {
   Button,
@@ -28,15 +27,17 @@ import {
 } from "@/components/ui/primitives";
 import { api, ApiError } from "@/lib/api/client";
 import type {
+  FieldGroundingResult,
   InvoiceCorrectionPayload,
   InvoiceDetail,
+  InvoiceGroundingResponse,
   InvoiceLineCorrectionItem,
 } from "@/lib/api/types";
 import {
-  decimalStringToPaise,
   formatDateTime,
   formatPaiseToInr,
   getInvoiceStatusPresentation,
+  normalizeDecimalInput,
   paiseToDecimalString,
 } from "@/lib/format";
 
@@ -114,11 +115,21 @@ export default function InvoiceReviewWorkspacePage() {
   const { authStatus, activeOrgId, activeOrg } = useWorkspace();
 
   const [invoice, setInvoice] = useState<InvoiceDetail | null>(null);
+  const [invoiceError, setInvoiceError] = useState<string | null>(null);
+  const [notFound, setNotFound] = useState(false);
+
+  const [grounding, setGrounding] = useState<InvoiceGroundingResponse | null>(
+    null
+  );
+  const [groundingError, setGroundingError] = useState<string | null>(null);
+
   const [header, setHeader] = useState<EditableHeader | null>(null);
   const [lines, setLines] = useState<EditableLine[]>([]);
   const [loading, setLoading] = useState(true);
-  const [selectedField, setSelectedField] = useState<string>("totals.grand_total");
-  const [zoomPercent, setZoomPercent] = useState(100);
+  const [selectedField, setSelectedField] = useState<string>(
+    "totals.grand_total"
+  );
+  const [mobilePane, setMobilePane] = useState<"review" | "document">("review");
 
   const [saving, setSaving] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
@@ -134,34 +145,67 @@ export default function InvoiceReviewWorkspacePage() {
     const seq = ++requestSeq.current;
     if (!activeOrgId || !invoiceId) {
       setInvoice(null);
+      setGrounding(null);
       setHeader(null);
       setLines([]);
+      setInvoiceError(null);
+      setGroundingError(null);
+      setNotFound(false);
       setLoading(false);
       return;
     }
+
     setLoading(true);
     setActionError(null);
     setConflictBanner(null);
-    try {
-      const detail = await api.getInvoice(activeOrgId, invoiceId);
-      if (seq !== requestSeq.current) return;
+    setInvoiceError(null);
+    setGroundingError(null);
+    setNotFound(false);
+
+    const [invOutcome, groundOutcome] = await Promise.allSettled([
+      api.getInvoice(activeOrgId, invoiceId),
+      api.getInvoiceGrounding(activeOrgId, invoiceId),
+    ]);
+
+    if (seq !== requestSeq.current) return;
+
+    if (invOutcome.status === "fulfilled") {
+      const detail = invOutcome.value;
       setInvoice(detail);
       setHeader(toEditableHeader(detail));
       setLines(toEditableLines(detail));
-    } catch {
-      if (seq !== requestSeq.current) return;
+    } else {
       setInvoice(null);
       setHeader(null);
       setLines([]);
-    } finally {
-      if (seq === requestSeq.current) {
-        setLoading(false);
+      const err = invOutcome.reason;
+      if (err instanceof ApiError && err.status === 404) {
+        setNotFound(true);
+      } else {
+        setInvoiceError(
+          err instanceof ApiError ? err.message : "Unable to load invoice."
+        );
       }
     }
+
+    if (groundOutcome.status === "fulfilled") {
+      setGrounding(groundOutcome.value);
+    } else {
+      setGrounding(null);
+      const err = groundOutcome.reason;
+      setGroundingError(
+        err instanceof ApiError
+          ? err.message
+          : "Grounding evidence could not be loaded."
+      );
+    }
+
+    setLoading(false);
   }, [activeOrgId, invoiceId]);
 
   useEffect(() => {
     setInvoice(null);
+    setGrounding(null);
     setHeader(null);
     setLines([]);
     void loadInvoice();
@@ -173,15 +217,94 @@ export default function InvoiceReviewWorkspacePage() {
     !isFinalized &&
     (activeOrg?.role === "owner" || activeOrg?.role === "accountant");
 
+  const origHeader = useMemo(
+    () => (invoice ? toEditableHeader(invoice) : null),
+    [invoice]
+  );
+  const origLines = useMemo(
+    () => (invoice ? toEditableLines(invoice) : []),
+    [invoice]
+  );
+
   const isDirty = useMemo(() => {
-    if (!invoice || !header) return false;
-    const origHeader = toEditableHeader(invoice);
-    const origLines = toEditableLines(invoice);
+    if (!origHeader || !header) return false;
     return (
       JSON.stringify(header) !== JSON.stringify(origHeader) ||
       JSON.stringify(lines) !== JSON.stringify(origLines)
     );
-  }, [invoice, header, lines]);
+  }, [origHeader, origLines, header, lines]);
+
+  // Track fields edited locally or in prior saved corrections so they never appear AI-grounded
+  const manuallyCorrectedPaths = useMemo(() => {
+    const set = new Set<string>();
+    if (invoice) {
+      for (const corr of invoice.correction_history) {
+        for (const fc of corr.field_changes) {
+          if (typeof fc.field_path === "string") {
+            set.add(fc.field_path);
+          }
+        }
+        if (corr.line_changes.length > 0) {
+          set.add("line_items");
+        }
+      }
+    }
+    if (origHeader && header) {
+      const map: Array<[keyof EditableHeader, string]> = [
+        ["supplier_name", "header.supplier_name"],
+        ["supplier_gstin", "header.supplier_gstin"],
+        ["buyer_name", "header.buyer_name"],
+        ["buyer_gstin", "header.buyer_gstin"],
+        ["invoice_number", "header.invoice_number"],
+        ["invoice_date", "header.invoice_date"],
+        ["place_of_supply", "header.place_of_supply"],
+        ["taxable_total", "totals.taxable_total"],
+        ["cgst_total", "totals.cgst_total"],
+        ["sgst_total", "totals.sgst_total"],
+        ["igst_total", "totals.igst_total"],
+        ["cess_total", "totals.cess_total"],
+        ["round_off", "totals.round_off"],
+        ["grand_total", "totals.grand_total"],
+      ];
+      for (const [key, path] of map) {
+        if (header[key] !== origHeader[key]) {
+          set.add(path);
+        }
+      }
+    }
+    if (JSON.stringify(lines) !== JSON.stringify(origLines)) {
+      set.add("line_items");
+    }
+    return set;
+  }, [invoice, origHeader, header, lines, origLines]);
+
+  const groundingByPath = useMemo(() => {
+    const map = new Map<string, FieldGroundingResult>();
+    if (grounding) {
+      for (const field of grounding.fields) {
+        map.set(field.field_path, field);
+      }
+    }
+    return map;
+  }, [grounding]);
+
+  const activeGroundingField = useMemo(() => {
+    if (!grounding) return null;
+    const direct = groundingByPath.get(selectedField);
+    if (direct) return direct;
+    if (selectedField.startsWith("line_items[")) {
+      return (
+        grounding.fields.find((f) => f.field_path.startsWith(selectedField)) ??
+        null
+      );
+    }
+    return null;
+  }, [grounding, groundingByPath, selectedField]);
+
+  const isSelectedFieldManuallyEdited =
+    manuallyCorrectedPaths.has(selectedField) ||
+    (selectedField.startsWith("line_items[") &&
+      manuallyCorrectedPaths.has("line_items"));
 
   const activeFindings = useMemo(() => {
     const findings = invoice?.latest_revalidation_findings ?? [];
@@ -207,46 +330,88 @@ export default function InvoiceReviewWorkspacePage() {
     requiresRevalidation;
 
   const handleSaveAndRevalidate = async () => {
-    if (!activeOrgId || !invoice || !header) return;
-    setSaving(true);
+    if (!activeOrgId || !invoice || !header || saving) return;
     setActionError(null);
     setConflictBanner(null);
 
-    const lineItems: InvoiceLineCorrectionItem[] = lines.map((ln) => ({
-      description: ln.description.trim() || null,
-      hsn_sac_code: ln.hsn_sac_code.trim() || null,
-      quantity: ln.quantity.trim() || null,
-      unit: ln.unit.trim() || null,
-      rate_paise: decimalStringToPaise(ln.rate),
-      taxable_value_paise: decimalStringToPaise(ln.taxable_value),
-      tax_rate: ln.tax_rate.trim() || null,
-      cgst_amount_paise: decimalStringToPaise(ln.cgst_amount),
-      sgst_amount_paise: decimalStringToPaise(ln.sgst_amount),
-      igst_amount_paise: decimalStringToPaise(ln.igst_amount),
-      cess_amount_paise: decimalStringToPaise(ln.cess_amount),
-    }));
+    const decimalFields: Array<[string, string]> = [
+      ["Taxable Total", header.taxable_total],
+      ["CGST", header.cgst_total],
+      ["SGST", header.sgst_total],
+      ["IGST", header.igst_total],
+      ["Cess", header.cess_total],
+      ["Round Off", header.round_off],
+      ["Grand Total", header.grand_total],
+    ];
+    for (const [label, raw] of decimalFields) {
+      if (raw.trim() && normalizeDecimalInput(raw) === null) {
+        setActionError(`${label} must be a valid decimal amount (up to 4 decimals).`);
+        return;
+      }
+    }
+
+    const lineItems: InvoiceLineCorrectionItem[] = [];
+    for (let i = 0; i < lines.length; i += 1) {
+      const ln = lines[i];
+      const lineDecimals: Array<[string, string]> = [
+        ["Quantity", ln.quantity],
+        ["Rate", ln.rate],
+        ["Taxable value", ln.taxable_value],
+        ["Tax rate", ln.tax_rate],
+        ["CGST", ln.cgst_amount],
+        ["SGST", ln.sgst_amount],
+        ["IGST", ln.igst_amount],
+        ["Cess", ln.cess_amount],
+      ];
+      for (const [label, raw] of lineDecimals) {
+        if (raw.trim() && normalizeDecimalInput(raw) === null) {
+          setActionError(
+            `Line ${i + 1} ${label} must be a valid decimal number.`
+          );
+          return;
+        }
+      }
+      lineItems.push({
+        description: ln.description.trim() || null,
+        hsn_sac_code: ln.hsn_sac_code.trim() || null,
+        quantity: normalizeDecimalInput(ln.quantity),
+        unit: ln.unit.trim() || null,
+        rate: normalizeDecimalInput(ln.rate),
+        taxable_value: normalizeDecimalInput(ln.taxable_value),
+        tax_rate: normalizeDecimalInput(ln.tax_rate),
+        cgst_amount: normalizeDecimalInput(ln.cgst_amount),
+        sgst_amount: normalizeDecimalInput(ln.sgst_amount),
+        igst_amount: normalizeDecimalInput(ln.igst_amount),
+        cess_amount: normalizeDecimalInput(ln.cess_amount),
+      });
+    }
 
     const payload: InvoiceCorrectionPayload = {
       expected_version: invoice.version,
       supplier_name: header.supplier_name.trim() || null,
-      supplier_gstin: header.supplier_gstin.trim() || null,
+      supplier_gstin: header.supplier_gstin.trim().toUpperCase() || null,
       buyer_name: header.buyer_name.trim() || null,
-      buyer_gstin: header.buyer_gstin.trim() || null,
+      buyer_gstin: header.buyer_gstin.trim().toUpperCase() || null,
       invoice_number: header.invoice_number.trim() || null,
       invoice_date: header.invoice_date.trim() || null,
       place_of_supply: header.place_of_supply.trim() || null,
-      taxable_total_paise: decimalStringToPaise(header.taxable_total),
-      cgst_total_paise: decimalStringToPaise(header.cgst_total),
-      sgst_total_paise: decimalStringToPaise(header.sgst_total),
-      igst_total_paise: decimalStringToPaise(header.igst_total),
-      cess_total_paise: decimalStringToPaise(header.cess_total),
-      round_off_paise: decimalStringToPaise(header.round_off),
-      grand_total_paise: decimalStringToPaise(header.grand_total),
+      taxable_total: normalizeDecimalInput(header.taxable_total),
+      cgst_total: normalizeDecimalInput(header.cgst_total),
+      sgst_total: normalizeDecimalInput(header.sgst_total),
+      igst_total: normalizeDecimalInput(header.igst_total),
+      cess_total: normalizeDecimalInput(header.cess_total),
+      round_off: normalizeDecimalInput(header.round_off),
+      grand_total: normalizeDecimalInput(header.grand_total),
       line_items: lineItems,
     };
 
+    setSaving(true);
     try {
-      const updated = await api.correctInvoice(activeOrgId, invoice.id, payload);
+      const updated = await api.correctInvoice(
+        activeOrgId,
+        invoice.id,
+        payload
+      );
       setInvoice(updated);
       setHeader(toEditableHeader(updated));
       setLines(toEditableLines(updated));
@@ -264,7 +429,7 @@ export default function InvoiceReviewWorkspacePage() {
   };
 
   const handleApprove = async () => {
-    if (!activeOrgId || !invoice) return;
+    if (!activeOrgId || !invoice || deciding) return;
     setDeciding(true);
     setActionError(null);
     setConflictBanner(null);
@@ -293,7 +458,7 @@ export default function InvoiceReviewWorkspacePage() {
   };
 
   const handleReject = async () => {
-    if (!activeOrgId || !invoice || !rejectReason.trim()) return;
+    if (!activeOrgId || !invoice || !rejectReason.trim() || deciding) return;
     setDeciding(true);
     setActionError(null);
     setConflictBanner(null);
@@ -370,7 +535,7 @@ export default function InvoiceReviewWorkspacePage() {
     );
   }
 
-  if (!invoice || !header) {
+  if (notFound) {
     return (
       <div className="mx-auto max-w-[1320px] px-5 py-7 sm:px-8">
         <EmptyState
@@ -380,6 +545,24 @@ export default function InvoiceReviewWorkspacePage() {
             <Link href="/invoices">
               <Button variant="secondary">Return to Invoices</Button>
             </Link>
+          }
+        />
+      </div>
+    );
+  }
+
+  if (invoiceError || !invoice || !header) {
+    return (
+      <div className="mx-auto max-w-[1320px] px-5 py-7 sm:px-8">
+        <EmptyState
+          icon={<AlertTriangle className="h-5 w-5 text-[#B76F0F]" />}
+          title="Unable to load invoice"
+          description={invoiceError || "Failed to retrieve invoice details."}
+          action={
+            <Button variant="secondary" onClick={() => void loadInvoice()}>
+              <RefreshCw className="h-4 w-4" />
+              Retry
+            </Button>
           }
         />
       </div>
@@ -398,36 +581,40 @@ export default function InvoiceReviewWorkspacePage() {
     mono?: boolean;
     type?: "text" | "date";
   }> = [
-    { key: "supplier_name", path: "supplier.name", label: "Supplier Name" },
+    {
+      key: "supplier_name",
+      path: "header.supplier_name",
+      label: "Supplier Name",
+    },
     {
       key: "supplier_gstin",
-      path: "supplier.gstin",
+      path: "header.supplier_gstin",
       label: "Supplier GSTIN",
       mono: true,
     },
-    { key: "buyer_name", path: "buyer.name", label: "Buyer Name" },
+    { key: "buyer_name", path: "header.buyer_name", label: "Buyer Name" },
     {
       key: "buyer_gstin",
-      path: "buyer.gstin",
+      path: "header.buyer_gstin",
       label: "Buyer GSTIN",
       mono: true,
     },
     {
       key: "invoice_number",
-      path: "invoice_number",
+      path: "header.invoice_number",
       label: "Invoice Number",
       mono: true,
     },
     {
       key: "invoice_date",
-      path: "invoice_date",
+      path: "header.invoice_date",
       label: "Invoice Date",
       mono: true,
       type: "date",
     },
     {
       key: "place_of_supply",
-      path: "place_of_supply",
+      path: "header.place_of_supply",
       label: "Place of Supply",
     },
   ];
@@ -437,14 +624,45 @@ export default function InvoiceReviewWorkspacePage() {
     path: string;
     label: string;
   }> = [
-    { key: "taxable_total", path: "totals.taxable", label: "Taxable Total" },
-    { key: "cgst_total", path: "totals.cgst", label: "CGST" },
-    { key: "sgst_total", path: "totals.sgst", label: "SGST" },
-    { key: "igst_total", path: "totals.igst", label: "IGST" },
-    { key: "cess_total", path: "totals.cess", label: "Cess" },
+    { key: "taxable_total", path: "totals.taxable_total", label: "Taxable Total" },
+    { key: "cgst_total", path: "totals.cgst_total", label: "CGST" },
+    { key: "sgst_total", path: "totals.sgst_total", label: "SGST" },
+    { key: "igst_total", path: "totals.igst_total", label: "IGST" },
+    { key: "cess_total", path: "totals.cess_total", label: "Cess" },
     { key: "round_off", path: "totals.round_off", label: "Round Off" },
     { key: "grand_total", path: "totals.grand_total", label: "Grand Total" },
   ];
+
+  const renderGroundingBadge = (path: string) => {
+    if (manuallyCorrectedPaths.has(path)) {
+      return (
+        <span className="text-[10.5px] font-medium text-[#B76F0F]">
+          Manual edit
+        </span>
+      );
+    }
+    const g = groundingByPath.get(path);
+    if (!g) return null;
+    if (g.status === "grounded") {
+      return (
+        <span className="text-[10.5px] font-medium text-[#187A56]">
+          Grounded
+        </span>
+      );
+    }
+    if (g.status === "ambiguous") {
+      return (
+        <span className="text-[10.5px] font-medium text-[#B76F0F]">
+          Ambiguous
+        </span>
+      );
+    }
+    return (
+      <span className="text-[10.5px] font-medium text-[#C2362F]">
+        {g.status === "ungrounded" ? "Ungrounded" : "Missing"}
+      </span>
+    );
+  };
 
   return (
     <div className="mx-auto max-w-[1440px] px-4 py-6 sm:px-7">
@@ -487,7 +705,10 @@ export default function InvoiceReviewWorkspacePage() {
           <Button
             variant="danger"
             disabled={!canEdit || deciding}
-            onClick={() => setRejectOpen(true)}
+            onClick={() => {
+              setRejectReason("");
+              setRejectOpen(true);
+            }}
           >
             Reject
           </Button>
@@ -511,9 +732,12 @@ export default function InvoiceReviewWorkspacePage() {
         </div>
       </div>
 
-      {/* Conflict / Finalized / Error Banners */}
+      {/* Conflict / Error / Finalized Banners */}
       {conflictBanner && (
-        <div className="mt-4 flex flex-col justify-between gap-3 rounded-[10px] border border-[#F2D7AE] bg-[#FEF7EC] px-4 py-3 text-[13px] text-[#B76F0F] sm:flex-row sm:items-center">
+        <div
+          role="alert"
+          className="mt-4 flex flex-col justify-between gap-3 rounded-[10px] border border-[#F2D7AE] bg-[#FEF7EC] px-4 py-3 text-[13px] text-[#B76F0F] sm:flex-row sm:items-center"
+        >
           <div className="flex items-center gap-2">
             <AlertTriangle className="h-4 w-4 shrink-0" />
             <span>
@@ -528,7 +752,10 @@ export default function InvoiceReviewWorkspacePage() {
       )}
 
       {actionError && (
-        <div className="mt-4 flex items-center gap-2 rounded-[10px] border border-[#F1C5C2] bg-[#FDF3F2] px-4 py-3 text-[13px] text-[#C2362F]">
+        <div
+          role="alert"
+          className="mt-4 flex items-center gap-2 rounded-[10px] border border-[#F1C5C2] bg-[#FDF3F2] px-4 py-3 text-[13px] text-[#C2362F]"
+        >
           <ShieldAlert className="h-4 w-4 shrink-0" />
           <span>{actionError}</span>
         </div>
@@ -550,98 +777,92 @@ export default function InvoiceReviewWorkspacePage() {
         </div>
       )}
 
+      {/* Mobile Pane Switcher */}
+      <div className="mt-4 grid grid-cols-2 gap-1 rounded-[10px] border border-[#E7E4DC] bg-white p-1 lg:hidden">
+        <button
+          type="button"
+          onClick={() => setMobilePane("review")}
+          className={`rounded-[7px] py-2 text-[13px] font-medium bb-transition-panel ${
+            mobilePane === "review"
+              ? "bg-[#0C291E] text-[#FBF9F5]"
+              : "text-[#434943]"
+          }`}
+        >
+          Extracted Review
+        </button>
+        <button
+          type="button"
+          onClick={() => setMobilePane("document")}
+          className={`inline-flex items-center justify-center gap-1.5 rounded-[7px] py-2 text-[13px] font-medium bb-transition-panel ${
+            mobilePane === "document"
+              ? "bg-[#0C291E] text-[#FBF9F5]"
+              : "text-[#434943]"
+          }`}
+        >
+          <FileSearch className="h-3.5 w-3.5" />
+          Original Document
+        </button>
+      </div>
+
       {/* Split-Pane Review Workspace */}
       <div className="mt-5 grid gap-5 lg:grid-cols-12">
-        {/* Left Pane: Forest-Green Source Document & Evidence Surface */}
-        <section className="lg:col-span-5">
-          <div className="sticky top-5 flex flex-col rounded-[14px] bg-[#0C291E] p-4 text-[#FBF9F5]">
-            <div className="flex items-center justify-between border-b border-[#164432] pb-3">
-              <div>
-                <div className="text-[10.5px] font-medium uppercase tracking-[0.09em] text-[#8AA69A]">
-                  Source Preview &amp; Evidence
-                </div>
-                <div className="font-tabular mt-0.5 text-[12px] text-[#B8CCC3]">
-                  Doc {invoice.document_id.slice(0, 8)}
-                </div>
-              </div>
-              <div className="flex items-center gap-1 rounded-[7px] border border-[#1E543E] bg-[#113527] px-2 py-1 text-[12px]">
-                <button
-                  type="button"
-                  onClick={() => setZoomPercent((z) => Math.max(60, z - 15))}
-                  className="rounded p-0.5 text-[#B8CCC3] hover:text-white"
-                  aria-label="Zoom out"
-                >
-                  <ZoomOut className="h-3.5 w-3.5" />
-                </button>
-                <span className="font-tabular px-1.5 text-[11.5px]">
-                  {zoomPercent}%
-                </span>
-                <button
-                  type="button"
-                  onClick={() => setZoomPercent((z) => Math.min(180, z + 15))}
-                  className="rounded p-0.5 text-[#B8CCC3] hover:text-white"
-                  aria-label="Zoom in"
-                >
-                  <ZoomIn className="h-3.5 w-3.5" />
-                </button>
-              </div>
-            </div>
-
-            {/* Source Document Canvas */}
-            <div
-              className="mt-4 flex min-h-[380px] flex-col justify-between rounded-[10px] border border-[#1E543E] bg-[#113527] p-5"
-              style={{
-                transform: `scale(${zoomPercent / 100})`,
-                transformOrigin: "top center",
-              }}
-            >
-              <div className="flex items-start justify-between">
-                <StatusPill label="Original file stream pending API" tone="lime" />
-                <FileSearch className="h-5 w-5 text-[#8AA69A]" />
-              </div>
-
-              <div className="my-6 rounded-[10px] border border-[#C7F464]/70 bg-[#0C291E]/85 p-4 bb-evidence-ring">
-                <div className="text-[10.5px] font-medium uppercase tracking-[0.08em] text-[#C7F464]">
-                  Active Field Focus
-                </div>
-                <div className="font-tabular mt-1 text-[15px] font-medium text-[#FBF9F5]">
-                  {selectedField}
-                </div>
-                <p className="mt-2 text-[12.5px] leading-relaxed text-[#B8CCC3]">
-                  Select any header field, line item, or total on the right to
-                  inspect its evidence slot. Once the backend exposes the
-                  document stream and grounding artifact endpoint, the original
-                  PDF/image page and OCR bounding box will render here.
-                </p>
-              </div>
-
-              <div className="font-tabular space-y-1 border-t border-[#1E543E] pt-3 text-[11px] text-[#8AA69A]">
-                <div>Extraction: {invoice.extraction_result_id}</div>
-                <div>Grounding: {invoice.grounding_result_id}</div>
-                <div>Validation: {invoice.validation_result_id}</div>
-                <div>Confidence: {invoice.confidence_result_id}</div>
-              </div>
-            </div>
+        {/* Left Pane: Authenticated Document Preview & Evidence */}
+        <section
+          className={`lg:col-span-5 ${
+            mobilePane === "document" ? "block" : "hidden lg:block"
+          }`}
+        >
+          <div className="lg:sticky lg:top-5">
+            <DocumentEvidenceViewer
+              orgId={activeOrgId}
+              documentId={invoice.document_id}
+              activeField={activeGroundingField}
+              selectedFieldPath={selectedField}
+              isManuallyEdited={isSelectedFieldManuallyEdited}
+              groundingError={groundingError}
+              extractionResultId={invoice.extraction_result_id}
+              groundingResultId={invoice.grounding_result_id}
+            />
           </div>
         </section>
 
         {/* Right Pane: Findings, Editable Fields, Line Items, Totals & History */}
-        <section className="space-y-5 lg:col-span-7">
-          {/* Validation Findings */}
+        <section
+          className={`space-y-5 lg:col-span-7 ${
+            mobilePane === "review" ? "block" : "hidden lg:block"
+          }`}
+        >
+          {/* Validation & Confidence Summary */}
           <Card className="p-4">
-            <div className="flex items-center justify-between">
-              <Eyebrow>Deterministic Validation</Eyebrow>
-              <StatusPill
-                label={`Status: ${invoice.validation_status}`}
-                tone={
-                  blockingFindings.length > 0
-                    ? "error"
-                    : invoice.validation_status === "valid"
-                      ? "success"
-                      : "warning"
-                }
-              />
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <Eyebrow>Deterministic Validation &amp; Grounding</Eyebrow>
+              <div className="flex flex-wrap items-center gap-2">
+                {grounding && (
+                  <span className="font-tabular text-[11.5px] text-[#626962]">
+                    {grounding.summary.grounded_count}/
+                    {grounding.summary.total_fields} grounded ·{" "}
+                    {grounding.summary.ambiguous_count} ambiguous ·{" "}
+                    {grounding.summary.ungrounded_count} ungrounded
+                  </span>
+                )}
+                <StatusPill
+                  label={`Status: ${invoice.validation_status}`}
+                  tone={
+                    blockingFindings.length > 0 ||
+                    invoice.validation_status === "invalid"
+                      ? "error"
+                      : invoice.validation_status === "valid"
+                        ? "success"
+                        : "warning"
+                  }
+                />
+              </div>
             </div>
+            <p className="mt-1.5 text-[11.5px] text-[#626962]">
+              Routing ({invoice.routing_outcome}) uses deterministic heuristic
+              scoring, not calibrated probabilities. Human approval is always
+              required.
+            </p>
 
             {activeFindings.length > 0 ? (
               <div className="mt-3 space-y-2">
@@ -684,7 +905,7 @@ export default function InvoiceReviewWorkspacePage() {
               <div className="mt-2.5 flex items-center gap-2 text-[13px] text-[#434943]">
                 <CheckCircle2 className="h-4 w-4 text-[#187A56]" />
                 <span>
-                  No revalidation findings on the current version.
+                  No active validation findings on v{invoice.version}.
                   {invoice.revalidated_at
                     ? ` Last revalidated ${formatDateTime(invoice.revalidated_at)}.`
                     : ""}
@@ -709,13 +930,17 @@ export default function InvoiceReviewWorkspacePage() {
                         : "border-[#E7E4DC] bg-white"
                     }`}
                   >
-                    <label className="block text-[11px] font-medium uppercase tracking-[0.06em] text-[#626962]">
-                      {field.label}
-                    </label>
+                    <div className="flex items-center justify-between gap-2">
+                      <label className="block text-[11px] font-medium uppercase tracking-[0.06em] text-[#626962]">
+                        {field.label}
+                      </label>
+                      {renderGroundingBadge(field.path)}
+                    </div>
                     <input
                       type={field.type ?? "text"}
                       disabled={!canEdit}
                       value={header[field.key]}
+                      placeholder="Missing"
                       onFocus={() => setSelectedField(field.path)}
                       onChange={(e) =>
                         setHeader((prev) =>
@@ -724,7 +949,7 @@ export default function InvoiceReviewWorkspacePage() {
                             : prev
                         )
                       }
-                      className={`mt-1 w-full bg-transparent text-[13.5px] text-[#161A17] focus:outline-none disabled:text-[#434943] ${
+                      className={`mt-1 w-full bg-transparent text-[13.5px] text-[#161A17] placeholder:text-[#A5ABA3] focus:outline-none disabled:text-[#434943] ${
                         field.mono ? "font-tabular" : ""
                       }`}
                     />
@@ -787,6 +1012,9 @@ export default function InvoiceReviewWorkspacePage() {
                           type="text"
                           disabled={!canEdit}
                           value={ln.description}
+                          onFocus={() =>
+                            setSelectedField(`line_items[${idx}].description`)
+                          }
                           onChange={(e) =>
                             setLines((prev) =>
                               prev.map((item) =>
@@ -807,6 +1035,9 @@ export default function InvoiceReviewWorkspacePage() {
                           type="text"
                           disabled={!canEdit}
                           value={ln.hsn_sac_code}
+                          onFocus={() =>
+                            setSelectedField(`line_items[${idx}].hsn_sac_code`)
+                          }
                           onChange={(e) =>
                             setLines((prev) =>
                               prev.map((item) =>
@@ -842,6 +1073,26 @@ export default function InvoiceReviewWorkspacePage() {
                       </div>
                       <div>
                         <label className="block text-[10.5px] text-[#626962]">
+                          Unit
+                        </label>
+                        <input
+                          type="text"
+                          disabled={!canEdit}
+                          value={ln.unit}
+                          onChange={(e) =>
+                            setLines((prev) =>
+                              prev.map((item) =>
+                                item.key === ln.key
+                                  ? { ...item, unit: e.target.value }
+                                  : item
+                              )
+                            )
+                          }
+                          className="mt-0.5 w-full rounded-[6px] border border-[#E7E4DC] bg-[#FBF9F5] px-2 py-1.5 text-[12.5px] focus:border-[#0F5C48] focus:bg-white focus:outline-none disabled:bg-transparent"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[10.5px] text-[#626962]">
                           Rate (₹)
                         </label>
                         <input
@@ -873,6 +1124,26 @@ export default function InvoiceReviewWorkspacePage() {
                               prev.map((item) =>
                                 item.key === ln.key
                                   ? { ...item, taxable_value: e.target.value }
+                                  : item
+                              )
+                            )
+                          }
+                          className="font-tabular mt-0.5 w-full rounded-[6px] border border-[#E7E4DC] bg-[#FBF9F5] px-2 py-1.5 text-[12.5px] focus:border-[#0F5C48] focus:bg-white focus:outline-none disabled:bg-transparent"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[10.5px] text-[#626962]">
+                          Tax %
+                        </label>
+                        <input
+                          type="text"
+                          disabled={!canEdit}
+                          value={ln.tax_rate}
+                          onChange={(e) =>
+                            setLines((prev) =>
+                              prev.map((item) =>
+                                item.key === ln.key
+                                  ? { ...item, tax_rate: e.target.value }
                                   : item
                               )
                             )
@@ -940,6 +1211,26 @@ export default function InvoiceReviewWorkspacePage() {
                           className="font-tabular mt-0.5 w-full rounded-[6px] border border-[#E7E4DC] bg-[#FBF9F5] px-2 py-1.5 text-[12.5px] focus:border-[#0F5C48] focus:bg-white focus:outline-none disabled:bg-transparent"
                         />
                       </div>
+                      <div>
+                        <label className="block text-[10.5px] text-[#626962]">
+                          Cess (₹)
+                        </label>
+                        <input
+                          type="text"
+                          disabled={!canEdit}
+                          value={ln.cess_amount}
+                          onChange={(e) =>
+                            setLines((prev) =>
+                              prev.map((item) =>
+                                item.key === ln.key
+                                  ? { ...item, cess_amount: e.target.value }
+                                  : item
+                              )
+                            )
+                          }
+                          className="font-tabular mt-0.5 w-full rounded-[6px] border border-[#E7E4DC] bg-[#FBF9F5] px-2 py-1.5 text-[12.5px] focus:border-[#0F5C48] focus:bg-white focus:outline-none disabled:bg-transparent"
+                        />
+                      </div>
                     </div>
                   </div>
                 ))}
@@ -949,8 +1240,10 @@ export default function InvoiceReviewWorkspacePage() {
 
           {/* Totals & Reconciliation */}
           <Card className="p-5">
-            <div className="flex items-center justify-between">
-              <Eyebrow>Totals &amp; Reconciliation (Integer Paise Persisted)</Eyebrow>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <Eyebrow>
+                Totals &amp; Reconciliation (Integer Paise Persisted)
+              </Eyebrow>
               <span className="font-tabular text-[12.5px] font-medium text-[#0F5C48]">
                 Persisted:{" "}
                 {formatPaiseToInr(
@@ -976,20 +1269,24 @@ export default function InvoiceReviewWorkspacePage() {
                         : "border-[#E7E4DC] bg-white"
                     }`}
                   >
-                    <label className="block text-[10.5px] font-medium uppercase tracking-[0.06em] text-[#626962]">
-                      {tf.label} (₹)
-                    </label>
+                    <div className="flex items-center justify-between gap-1">
+                      <label className="block text-[10.5px] font-medium uppercase tracking-[0.06em] text-[#626962]">
+                        {tf.label} (₹)
+                      </label>
+                      {renderGroundingBadge(tf.path)}
+                    </div>
                     <input
                       type="text"
                       disabled={!canEdit}
                       value={header[tf.key]}
+                      placeholder="0.00"
                       onFocus={() => setSelectedField(tf.path)}
                       onChange={(e) =>
                         setHeader((prev) =>
                           prev ? { ...prev, [tf.key]: e.target.value } : prev
                         )
                       }
-                      className={`font-tabular mt-1 w-full bg-transparent text-[#161A17] focus:outline-none disabled:text-[#434943] ${
+                      className={`font-tabular mt-1 w-full bg-transparent text-[#161A17] placeholder:text-[#A5ABA3] focus:outline-none disabled:text-[#434943] ${
                         isGrand ? "text-[16px] font-semibold" : "text-[13.5px]"
                       }`}
                     />
@@ -1071,10 +1368,10 @@ export default function InvoiceReviewWorkspacePage() {
       <ConfirmDialog
         open={rejectOpen}
         title="Reject this invoice?"
-        description="Provide a non-blank audit reason. Rejected invoices are finalized and locked."
+        description="Provide a non-blank audit reason (at least 3 characters). Rejected invoices are finalized and locked."
         confirmLabel="Reject Invoice"
         confirmVariant="danger"
-        busy={deciding || !rejectReason.trim()}
+        busy={deciding || rejectReason.trim().length < 3}
         onCancel={() => {
           setRejectOpen(false);
           setRejectReason("");

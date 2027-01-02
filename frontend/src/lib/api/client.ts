@@ -2,9 +2,11 @@ import type {
   ClientCreatePayload,
   ClientListResponse,
   ClientResponse,
+  DocumentListResponse,
   DocumentUploadResponse,
   InvoiceCorrectionPayload,
   InvoiceDetail,
+  InvoiceGroundingResponse,
   InvoiceListResponse,
   LoginResponse,
   OrganizationListResponse,
@@ -274,5 +276,64 @@ export const api = {
       orgId,
       body: { expected_version: expectedVersion, reason },
     });
+  },
+
+  getInvoiceGrounding(orgId: string, invoiceId: string) {
+    return request<InvoiceGroundingResponse>(
+      `/api/v1/invoices/${invoiceId}/grounding`,
+      { orgId }
+    );
+  },
+
+  listDocuments(
+    orgId: string,
+    params: {
+      clientId?: string;
+      jobStatus?: string;
+      limit?: number;
+      offset?: number;
+    } = {}
+  ) {
+    const query = new URLSearchParams();
+    if (params.clientId) query.set("client_id", params.clientId);
+    if (params.jobStatus) query.set("job_status", params.jobStatus);
+    if (params.limit) query.set("limit", String(params.limit));
+    if (params.offset) query.set("offset", String(params.offset));
+    const qs = query.toString();
+    return request<DocumentListResponse>(
+      `/api/v1/documents${qs ? `?${qs}` : ""}`,
+      { orgId }
+    );
+  },
+
+  async fetchDocumentFile(
+    orgId: string,
+    documentId: string,
+    signal?: AbortSignal
+  ): Promise<{ blob: Blob; mimeType: string }> {
+    const res = await fetch(`${API_BASE}/api/v1/documents/${documentId}/file`, {
+      method: "GET",
+      credentials: "include",
+      headers: {
+        "X-Org-Id": orgId,
+      },
+      signal,
+    });
+    if (!res.ok) {
+      let payload: unknown = null;
+      try {
+        payload = await res.json();
+      } catch {
+        // Ignore non-JSON error bodies
+      }
+      const message = extractErrorMessage(payload, res.status);
+      if (res.status === 401) {
+        unauthorizedHandler?.();
+      }
+      throw new ApiError(res.status, message, payload);
+    }
+    const blob = await res.blob();
+    const mimeType = res.headers.get("Content-Type") || blob.type || "application/pdf";
+    return { blob, mimeType };
   },
 };

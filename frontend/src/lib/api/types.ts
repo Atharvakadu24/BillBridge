@@ -186,13 +186,13 @@ export interface InvoiceLineCorrectionItem {
   hsn_sac_code: string | null;
   quantity: string | null;
   unit: string | null;
-  rate_paise: number | null;
-  taxable_value_paise: number | null;
+  rate: string | null;
+  taxable_value: string | null;
   tax_rate: string | null;
-  cgst_amount_paise: number | null;
-  sgst_amount_paise: number | null;
-  igst_amount_paise: number | null;
-  cess_amount_paise: number | null;
+  cgst_amount: string | null;
+  sgst_amount: string | null;
+  igst_amount: string | null;
+  cess_amount: string | null;
 }
 
 export interface InvoiceCorrectionPayload {
@@ -204,12 +204,87 @@ export interface InvoiceCorrectionPayload {
   invoice_number?: string | null;
   invoice_date?: string | null;
   place_of_supply?: string | null;
-  taxable_total_paise?: number | null;
-  cgst_total_paise?: number | null;
-  sgst_total_paise?: number | null;
-  igst_total_paise?: number | null;
-  cess_total_paise?: number | null;
-  round_off_paise?: number | null;
-  grand_total_paise?: number | null;
+  taxable_total?: string | null;
+  cgst_total?: string | null;
+  sgst_total?: string | null;
+  igst_total?: string | null;
+  cess_total?: string | null;
+  round_off?: string | null;
+  grand_total?: string | null;
+  currency?: string | null;
   line_items?: InvoiceLineCorrectionItem[];
+}
+
+export interface BoundingBox {
+  x0: number;
+  y0: number;
+  x1: number;
+  y1: number;
+}
+
+export type GroundingStatus = "grounded" | "ambiguous" | "ungrounded" | "missing";
+
+export interface GroundingCandidate {
+  matched_text: string;
+  page_index: number;
+  bboxes: BoundingBox[];
+  ocr_confidence: number | null;
+  match_method: "exact" | "normalized" | "fuzzy";
+  similarity: number;
+}
+
+export interface FieldGroundingResult {
+  field_path: string;
+  proposed_value: string | null;
+  status: GroundingStatus;
+  matched_text: string | null;
+  page_index: number | null;
+  bboxes: BoundingBox[];
+  ocr_confidence: number | null;
+  match_method: "exact" | "normalized" | "fuzzy" | "none";
+  ambiguity_reason: string | null;
+  candidates: GroundingCandidate[];
+}
+
+export interface GroundingSummary {
+  total_fields: number;
+  grounded_count: number;
+  ambiguous_count: number;
+  ungrounded_count: number;
+  missing_count: number;
+}
+
+export interface InvoiceGroundingResponse {
+  invoice_id: string;
+  document_id: string;
+  grounding_result_id: string;
+  schema_version: string;
+  extraction_schema_version: string;
+  preprocessing_schema_version: string;
+  fields: FieldGroundingResult[];
+  summary: GroundingSummary;
+}
+
+export interface DocumentSummaryResponse {
+  document_id: string;
+  org_id: string;
+  client_id: string;
+  uploaded_by: string;
+  original_name: string;
+  mime_type: string;
+  size_bytes: number;
+  sha256: string;
+  page_count: number | null;
+  created_at: string;
+  job_id: string | null;
+  job_status: string | null;
+  job_stage: string | null;
+  last_error: string | null;
+  invoice_id: string | null;
+}
+
+export interface DocumentListResponse {
+  documents: DocumentSummaryResponse[];
+  limit: number;
+  offset: number;
 }

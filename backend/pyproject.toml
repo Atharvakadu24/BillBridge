@@ -18,6 +18,7 @@ dependencies = [
 [dependency-groups]
 dev = [
     "httpx2>=2.18.1",
+    "mypy>=2.5.0",
     "pytest>=9.2.0",
     "ruff>=0.17.8",
 ]
@@ -36,4 +37,18 @@ markers = [
     "unit: fast tests that do not require a PostgreSQL database",
     "integration: tests requiring a live PostgreSQL database",
 ]
+
+[tool.mypy]
+python_version = "3.12"
+strict = true
+warn_unused_configs = true
+plugins = ["pydantic.mypy"]
+
+[[tool.mypy.overrides]]
+module = [
+    "pdfplumber.*",
+    "pypdfium2.*",
+    "PIL.*",
+]
+ignore_missing_imports = true
 
